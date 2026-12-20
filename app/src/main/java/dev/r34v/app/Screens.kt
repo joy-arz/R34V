@@ -219,7 +219,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 }
                 Section("Recently added")
             }
-            videos(batch)
+            videos(batch, false)
         }
         "Website" -> {
             item {
@@ -412,6 +412,21 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 Entry("Privacy & safety", icons.Shield) { v.go("Privacy & safety") }
                 Entry("Storage & network", icons.Storage) { v.go("Storage & network") }
                 Entry("Account", icons.Person) { v.go("Account") }
+                Entry("Diagnostics", icons.BugReport, Diagnostics.status) { v.go("Diagnostics") }
+                Entry("Connection", icons.Wifi, "Test the site and sign-in form") {
+                    v.go("Connection")
+                }
+                Entry(
+                    "Updates",
+                    icons.SystemUpdate,
+                    db.app
+                        .prefs()
+                        .getString("latestRelease", null)
+                        ?.takeIf { newer(it, BuildConfig.VERSION_NAME) }
+                        ?.let { "Version " + it + " available" } ?: "GitHub releases",
+                ) {
+                    v.go("Updates")
+                }
                 Entry("Website & support", icons.Language) { v.go("Website") }
                 Section("Playback")
                 Preference("Resume playback", "Uses watch history when enabled")
@@ -422,7 +437,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 Preference("Sample reels", "Illustrated slideshows stored in the app")
                 Section("About R34V")
                 Label(
-                    "Independent Android client · 0.4.0\nFigtree by the Figtree Project Authors, SIL OFL 1.1. Public videos use the native Rule34Video source.",
+                    "Independent Android client · 0.5.0\nFigtree by the Figtree Project Authors, SIL OFL 1.1. Public videos use the native Rule34Video source.",
                     14,
                     Muted,
                 )
@@ -438,7 +453,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                     v.privateSession,
                     "Pause local history. Explicit saves and downloads persist.",
                 ) {
-                    v.privateSession = it
+                    v.privateMode(it)
                 }
                 Preference("Watch history")
                 Preference("Secure screen", "Block screenshots and hide recent app previews")
@@ -466,9 +481,9 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 )
                 Section("Storage limit")
                 Strip {
-                    listOf(1, 3, 5, 10).forEach { q ->
-                        Pill("$q GB", q == v.quota) {
-                            if (reserved > q * 1024L * MiB)
+                    listOf(10, 25, 50, 0).forEach { q ->
+                        Pill(if (q == 0) "No Limit" else "$q GB", q == v.quota) {
+                            if (reserved > quotaBytes(q))
                                 ctx.note("Remove transfers before reducing the limit")
                             else {
                                 v.quota = q
@@ -477,9 +492,10 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                         }
                     }
                 }
+                DownloadFolder()
                 Section("Preferred quality")
                 Strip {
-                    listOf(720, 360).forEach { q ->
+                    listOf(1080, 720, 480, 360).forEach { q ->
                         Pill("${q}p", q == v.quality) {
                             v.quality = q
                             v.storePreferences()
@@ -507,6 +523,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                     Section(key.substringAfter(':'), "Delete") {
                         v.dialog = Page("Delete playlist", key)
                     }
+                if (screen == "Playlist") DeviceListOptions(key, entries)
                 if (screen == "History" && !historyPaused)
                     Section("Watch history", "Clear") { v.dialog = Page("Clear history") }
                 if (
@@ -516,7 +533,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 ) {
                     Strip {
                         Pill("Play all", true, icons.PlayArrow) {
-                            val playable = entries.filter { !it.site }
+                            val playable = entries.filter { !it.site || watchPage(it.uri) }
                             if (playable.isNotEmpty()) {
                                 v.save("Queue", playable.map { it.id })
                                 v.play(playable.first())
@@ -525,6 +542,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                         if (screen == "Queue") Pill("Clear queue") { v.save("Queue", emptyList()) }
                     }
                 }
+                if (!historyPaused) BatchEntry(entries)
                 if (historyPaused)
                     NoItems("History is paused.", "Privacy settings") { v.go("Privacy & safety") }
                 else if (entries.isEmpty())
@@ -571,15 +589,17 @@ fun DownloadList(db: Downloads) {
     val files = LocalTransfers.current.values.toList()
     val v = LocalLibrary.current
     val used = files.sumOf { it.done }
+    BatchEntry(v.clips("Queue") + v.clips("Watch later") + v.clips("Favourites"))
     Section("Device storage", "Manage") { v.go("Storage & network") }
-    LinearProgressIndicator(
-        { used.toFloat() / (v.quota * 1024 * MiB) },
-        Modifier.fillMaxWidth(),
-        color = Red,
-        trackColor = Panel,
-    )
+    if (v.quota != 0)
+        LinearProgressIndicator(
+            { (used.toFloat() / quotaBytes(v.quota)).coerceIn(0f, 1f) },
+            Modifier.fillMaxWidth(),
+            color = Red,
+            trackColor = Panel,
+        )
     Label(
-        bytes(used) + " used of " + v.quota + " GB",
+        bytes(used) + if (v.quota == 0) " used · No Limit" else " used of " + v.quota + " GB",
         14,
         Muted,
         mod = Modifier.padding(vertical = 10.dp),

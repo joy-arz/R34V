@@ -34,13 +34,7 @@ data class VideoInfo(val variants: List<Variant>, val tags: List<String>, val ti
 
 class SiteError(message: String) : IOException(message)
 
-fun sourceMessage(e: Throwable) =
-    when (e) {
-        is SiteError -> e.message.orEmpty()
-        is java.net.UnknownHostException -> "Can’t reach Rule34Video. Check your connection."
-        is java.io.InterruptedIOException -> "Rule34Video took too long to respond."
-        else -> "Couldn’t load Rule34Video. Check your connection and try again."
-    }
+fun sourceMessage(e: Throwable) = connectionError(e)
 
 fun siteId(url: String): String? =
     if (watchPage(url)) "r34v-" + URI(url).path.split('/')[2] else null
@@ -71,6 +65,9 @@ fun nextListing(current: String, candidate: String): String? {
     fun family(u: HttpUrl) =
         u.encodedPath.replace(Regex("""/\d+/?$"""), "/").trimEnd('/').ifEmpty { "/latest-updates" }
     if (family(from) != family(to)) return null
+    for (param in searchParameters) from.queryParameter(param)?.let {
+        to = to.newBuilder().setQueryParameter(param, it).build()
+    }
     val sort = from.queryParameter("sort_by")
     if (sort != null) to = to.newBuilder().setQueryParameter("sort_by", sort).build()
     return to.toString().takeUnless { it == current }
@@ -83,12 +80,14 @@ private fun seconds(text: String): Int {
 
 object Rule34Video {
     private val pages =
-        OkHttpClient.Builder()
+        SiteNetwork.builder()
             .followRedirects(false)
             .followSslRedirects(false)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
             .build()
+
+    internal fun resetConnections() = pages.connectionPool.evictAll()
 
     // Every request is bound to a foreground selection or scroll. No page cache on disk.
     private suspend fun page(url: String): Pair<String, String> =
@@ -98,7 +97,7 @@ object Rule34Video {
                     Request.Builder()
                         .url(url)
                         .header("Accept", "text/html,application/xhtml+xml")
-                        .header("User-Agent", "R34V/0.4.0 (Android)")
+                        .header("User-Agent", "R34V/0.5.0 (Android)")
                         .build()
                 )
             task.invokeOnCancellation { call.cancel() }
@@ -253,6 +252,11 @@ object Rule34Video {
     fun parseListing(address: String, html: String): Listing {
         require(catalogUrl(address))
         val doc = Jsoup.parse(html, address)
+        return parseListing(address, doc)
+    }
+
+    internal fun parseListing(address: String, doc: org.jsoup.nodes.Document): Listing {
+        require(catalogUrl(address))
         val clips = parseCards(doc)
         if (
             clips.isEmpty() &&
@@ -265,7 +269,7 @@ object Rule34Video {
             )
         val next =
             doc.select(
-                    "a[rel=next],link[rel=next],.pagination .next a,.pagination a.next,.fs-pager a[href]"
+                    "a[rel*=next],link[rel*=next],.pagination .next a,.pagination a.next,.fs-pager a[href]"
                 )
                 .asSequence()
                 .filter {

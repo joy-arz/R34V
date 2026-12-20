@@ -18,6 +18,7 @@ internal data class Comment(
     val author: String,
     val date: String,
     val text: String,
+    val parent: String = "",
 )
 
 internal data class MemberPage(
@@ -79,9 +80,27 @@ internal val memberRoutes =
             "Account saves",
             "Report video",
             "Related videos",
+            "Tag details",
+            "Artist",
+            "Character",
+            "Upload video",
+            "Edit upload",
+            "Activity",
+            "Tag review",
+            "Announcements",
         )
 internal val privateRoutes =
-    privateScreens.keys + setOf("Account saves", "Conversation", "Report video")
+    privateScreens.keys +
+        setOf(
+            "Activity",
+            "Tag review",
+            "Announcements",
+            "Upload video",
+            "Edit upload",
+            "Account saves",
+            "Conversation",
+            "Report video",
+        )
 
 internal fun routeOf(url: String): Page? {
     val u = url.toHttpUrlOrNull()?.takeIf(::firstParty) ?: return null
@@ -146,6 +165,14 @@ internal fun Document.nextMemberPage(screen: String): String? {
             "Top characters" -> ".cs-more__a[href]"
             "Comments" -> ".comments-block a[rel*=next],.comments-block .next a[href]"
             "Related videos",
+            "Tag details",
+            "Artist",
+            "Character",
+            "Upload video",
+            "Edit upload",
+            "Activity",
+            "Tag review",
+            "Announcements",
             "Report video",
             "Account saves",
             "Member",
@@ -290,18 +317,29 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
                         author,
                         it.caption(".comment-info .date"),
                         text,
+                        listOf("data-parent-id", "data-reply-to", "data-parent-comment-id")
+                            .map { key -> it.attr(key) }
+                            .firstOrNull { value -> (value.toLongOrNull() ?: 0) > 0 }
+                            .orEmpty(),
                     )
                 }
                 .distinctBy { it.id }
     val clips =
         when (screen) {
             in videoLists,
+            "Artist",
+            "Character",
             "Related videos" ->
                 Rule34Video.parseCards(doc).values.filter { it.id != siteId(doc.location()) }
             else -> emptyList()
         }
     return MemberPage(
-        if (screen in directories || screen in videoLists && screen != "Online playlist")
+        if (
+            screen in directories ||
+                screen in videoLists &&
+                    screen !in
+                        setOf("Online playlist", "My uploads", "Member videos", "Member favorites")
+        )
             Document(doc.location())
         else doc,
         links.values.toList(),

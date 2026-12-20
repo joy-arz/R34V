@@ -110,3 +110,20 @@ fun downloadOffer(page: String, url: String, mime: String): Boolean {
     return type.startsWith("video/") ||
         (type in setOf("", "application/octet-stream") && videoFile(url))
 }
+
+internal fun quotaChoice(gb: Int) = if (gb in setOf(0, 10, 25, 50)) gb else 10
+
+internal fun quotaBytes(gb: Int) = if (gb == 0) Long.MAX_VALUE else quotaChoice(gb) * 1024L * MiB
+
+internal fun sampleQuality(q: Int) = if (q >= 720) 720 else 360
+
+internal fun preferredVariant(options: List<Variant>, quality: Int) =
+    options.filter { it.height in 1..quality }.maxByOrNull { it.height }
+        ?: options.filter { it.height > 0 }.minByOrNull { it.height }
+        ?: options.firstOrNull()
+
+internal fun jumpPosition(position: Long, duration: Long, forward: Boolean) =
+    (position + if (forward) 5000L else -5000L).coerceIn(
+        0L,
+        if (duration > 0) duration else Long.MAX_VALUE,
+    )

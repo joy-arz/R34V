@@ -3,11 +3,10 @@ package dev.r34v.app
 import android.content.Context
 import coil.ImageLoader
 import java.io.IOException
-import okhttp3.OkHttpClient
 
 // Check every redirect and every HLS segment. No account credentials.
 internal val streamClient by lazy {
-    OkHttpClient.Builder()
+    SiteNetwork.builder()
         .followRedirects(false)
         .addInterceptor { chain ->
             var request = chain.request().newBuilder().header("Referer", site()).build()

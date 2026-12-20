@@ -9,15 +9,15 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import java.io.*
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.Request
 import org.json.JSONObject
 
 enum class Phase {
@@ -39,6 +39,9 @@ data class Transfer(
     val validator: String = "",
     val message: String = "",
     val downloadUrl: String = "",
+    val folder: String = "",
+    val destination: String = "",
+    val memberOnly: Boolean = false,
 ) {
     fun encode() =
         JSONObject()
@@ -50,6 +53,9 @@ data class Transfer(
             .put("v", validator)
             .put("m", message)
             .put("url", downloadUrl)
+            .put("folder", folder)
+            .put("destination", destination)
+            .put("memberOnly", memberOnly)
             .toString()
 
     companion object {
@@ -65,6 +71,9 @@ data class Transfer(
                     getString("v"),
                     getString("m"),
                     optString("url"),
+                    optString("folder"),
+                    optString("destination"),
+                    optBoolean("memberOnly"),
                 )
             }
     }
@@ -96,19 +105,25 @@ class Downloads private constructor(val app: Context) {
     fun file(key: String, partial: Boolean = false) =
         File(directory, key + if (partial) ".part" else ".video")
 
+    fun local(key: String): Uri? {
+        val x = mutable.value[key]?.takeIf { it.phase == Phase.Ready } ?: return null
+        if (x.destination.isNotEmpty()) return Uri.parse(x.destination)
+        return file(key).takeIf { it.isFile }?.let(Uri::fromFile)
+    }
+
     private fun put(x: Transfer) {
         store.edit().putString(x.key, x.encode()).apply()
         mutable.value = mutable.value + (x.key to x)
     }
 
     @Synchronized
-    fun start(c: Clip, quality: Int, offered: String = "") {
+    fun start(c: Clip, quality: Int, offered: String = "", memberOnly: Boolean = false) {
         val old = mutable.value[c.id]
         val address = offered.ifEmpty { old?.downloadUrl.orEmpty() }
-        if (c.site) require(livePage(c.uri) && siteMedia(address))
+        if (c.site) require(watchPage(c.uri) && (address.isEmpty() || siteMedia(address)))
         else require(address.isEmpty() && (c.sample || c.remote || c.uri.startsWith("content://")))
         if (old != null && old.phase !in listOf(Phase.Paused, Phase.Failed, Phase.Waiting)) return
-        val q = old?.quality ?: if (c.sample || c.site) quality else 0
+        val q = old?.quality ?: if (c.sample) sampleQuality(quality) else if (c.site) quality else 0
         val settings = app.prefs()
         val constraints =
             Constraints.Builder()
@@ -125,12 +140,21 @@ class Downloads private constructor(val app: Context) {
                 .addTag("r34v-transfer")
                 .build()
         put(
-            (old ?: Transfer(c.id, q, "", Phase.Queued)).copy(
-                work = job.id.toString(),
-                downloadUrl = address,
-                phase = Phase.Queued,
-                message = "",
-            )
+            (old
+                    ?: Transfer(
+                        c.id,
+                        q,
+                        "",
+                        Phase.Queued,
+                        folder = settings.getString("downloadTree", "").orEmpty(),
+                        memberOnly = memberOnly,
+                    ))
+                .copy(
+                    work = job.id.toString(),
+                    downloadUrl = address,
+                    phase = Phase.Queued,
+                    message = "",
+                )
         )
         manager.enqueueUniqueWork("copy-" + c.id, ExistingWorkPolicy.REPLACE, job)
     }
@@ -147,6 +171,19 @@ class Downloads private constructor(val app: Context) {
     @Synchronized
     fun remove(key: String) {
         if (key !in mutable.value) return
+        val target = mutable.value[key]?.destination.orEmpty()
+        if (target.isNotEmpty())
+            CoroutineScope(Dispatchers.IO).launch {
+                val removed =
+                    runCatching {
+                            DocumentsContract.deleteDocument(app.contentResolver, Uri.parse(target))
+                        }
+                        .getOrDefault(false)
+                if (!removed)
+                    withContext(Dispatchers.Main) {
+                        app.note("Couldn’t remove the file from your selected folder.")
+                    }
+            }
         manager.cancelUniqueWork("copy-$key")
         mutable.value = mutable.value - key
         store.edit().remove(key).apply()
@@ -161,7 +198,7 @@ class Downloads private constructor(val app: Context) {
     @Synchronized
     fun update(x: Transfer) {
         if (active(x.key, x.work) == null) throw CancellationException()
-        val quota = app.prefs().getInt("quota", 3) * 1024L * MiB
+        val quota = quotaBytes(app.prefs().getInt("quota", 10))
         val others =
             mutable.value.values.filter { it.key != x.key }.sumOf { maxOf(it.size, it.done) }
         if (!fitsQuota(others, maxOf(x.size, x.done), quota)) throw Limit("Storage limit reached")
@@ -183,7 +220,9 @@ class Downloads private constructor(val app: Context) {
     @Synchronized
     fun complete(x: Transfer) {
         if (active(x.key, x.work) == null) throw CancellationException()
-        if (!file(x.key, true).renameTo(file(x.key))) throw IOException()
+        if (x.destination.isEmpty()) {
+            if (!file(x.key, true).renameTo(file(x.key))) throw IOException()
+        } else file(x.key, true).delete()
         put(
             x.copy(
                 phase = Phase.Ready,
@@ -197,6 +236,8 @@ class Downloads private constructor(val app: Context) {
 }
 
 private class Limit(message: String) : IOException(message)
+
+private class LinkExpired : IOException()
 
 private class WaitForWifi : IOException()
 
@@ -236,7 +277,8 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         withContext(Dispatchers.IO) {
             try {
                 val x = db.active(key, task) ?: return@withContext Result.success()
-                val source =
+                SiteNetwork.secureDns = ctx.prefs().getBoolean("setting:Encrypted DNS", false)
+                var source =
                     if (x.downloadUrl.isNotEmpty()) x.downloadUrl
                     else if (key.startsWith("demo") && x.quality != 0) {
                         val art = key.removePrefix("demo").toInt()
@@ -249,41 +291,56 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                             ?.getString("url") ?: throw Limit("Source removed")
                     }
                 checkNetwork(source)
+                if (watchPage(source)) source = resolveAgain(x)
                 try {
                     setForeground(foreground())
                 } catch (_: IllegalStateException) {
                     /* Use regular job time if background start is denied. */
                 }
-                synchronized(db.locks.getOrPut(key) { Any() }) {
-                    val active = db.active(key, task) ?: return@synchronized
-                    db.update(active.copy(phase = Phase.Running, message = ""))
-                    when {
-                        source.startsWith("asset:///") -> {
-                            val path = source.removePrefix("asset:///")
-                            ctx.assets.open(path).use {
-                                copy(it, it.available().toLong(), 0, "", false)
+                fun transfer() {
+                    synchronized(db.locks.getOrPut(key) { Any() }) {
+                        val active = db.active(key, task) ?: return@synchronized
+                        db.update(active.copy(phase = Phase.Running, message = ""))
+                        when {
+                            source.startsWith("asset:///") -> {
+                                val path = source.removePrefix("asset:///")
+                                ctx.assets.open(path).use {
+                                    copy(it, it.available().toLong(), 0, "", false)
+                                }
                             }
+                            source.startsWith("content://") -> {
+                                val uri = Uri.parse(source)
+                                val len =
+                                    ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use {
+                                        it.length
+                                    } ?: -1L
+                                ctx.contentResolver.openInputStream(uri)?.use {
+                                    copy(it, len, 0, "", false)
+                                } ?: throw Limit("File unavailable")
+                            }
+                            linkType(source) == LinkType.Media ||
+                                (active.downloadUrl.isNotEmpty() && siteMedia(source)) ->
+                                fetch(source, active)
+                            else -> throw Limit("Unsupported source")
                         }
-                        source.startsWith("content://") -> {
-                            val uri = Uri.parse(source)
-                            val len =
-                                ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use {
-                                    it.length
-                                } ?: -1L
-                            ctx.contentResolver.openInputStream(uri)?.use {
-                                copy(it, len, 0, "", false)
-                            } ?: throw Limit("File unavailable")
-                        }
-                        linkType(source) == LinkType.Media ||
-                            (x.downloadUrl.isNotEmpty() && linkType(source) == LinkType.Site) ->
-                            fetch(source, active)
-                        else -> throw Limit("Unsupported source")
                     }
                 }
+                try {
+                    transfer()
+                } catch (_: LinkExpired) {
+                    source = resolveAgain(x)
+                    try {
+                        transfer()
+                    } catch (_: LinkExpired) {
+                        throw Limit("Link expired. Check your account and retry.")
+                    }
+                }
+                Diagnostics.record(Event.TRANSFER)
                 Result.success()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Diagnostics.record(Event.TRANSFER, e)
                 val retry =
                     e is WaitForWifi || (e is IOException && e !is Limit && runAttemptCount < 3)
                 val message =
@@ -309,55 +366,76 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             throw WaitForWifi()
     }
 
-    // Resume only when the server validates the old entity and the whole remaining range.
-    // A full 200 response replaces the partial file instead of appending to it.
-    private fun fetch(source: String, x: Transfer, redirects: Int = 0) {
-        val resume =
+    private suspend fun resolveAgain(x: Transfer): String {
+        val saved = org.json.JSONArray(ctx.prefs().getString("clips", "[]")!!)
+        val url =
+            (0 until saved.length())
+                .map(saved::getJSONObject)
+                .firstOrNull { it.getString("id") == key }
+                ?.getString("url") ?: throw Limit("Source removed")
+        if (!watchPage(url)) throw Limit("Missing video page")
+        val info =
+            if (x.memberOnly) {
+                val store = EncryptedSession(ctx)
+                val cookies = store.read()
+                val session =
+                    MemberClient(
+                        store =
+                            object : SessionStore {
+                                override fun read() = cookies
+
+                                override fun save(cookies: List<okhttp3.Cookie>) {}
+
+                                override fun delete() {}
+                            }
+                    )
+                if (!session.restore()) throw Limit("Sign in again to refresh this download.")
+                Rule34Video.parseVideo(url, session.page(url).outerHtml())
+            } else Rule34Video.resolve(url)
+        val choice =
+            if (x.downloadUrl.isEmpty()) preferredVariant(info.downloads, x.quality)
+            else info.downloads.firstOrNull { it.height == x.quality }
+        if (choice == null) throw Limit("This quality is unavailable. Choose another download.")
+        val current = db.active(key, task) ?: throw CancellationException()
+        db.update(current.copy(downloadUrl = choice.url, quality = choice.height))
+        return choice.url
+    }
+
+    private fun fetch(source: String, x: Transfer) {
+        val site = x.downloadUrl.isNotEmpty()
+        if (site && !siteMedia(source)) throw Limit("Unexpected video host")
+        val offset =
             part.length().takeIf { it > 0 && it < x.size && x.validator.isNotEmpty() } ?: 0L
-        if (x.downloadUrl.isNotEmpty() && !siteMedia(source)) throw Limit("Unexpected video host")
-        val conn = URL(source).openConnection() as HttpURLConnection
-        if (x.downloadUrl.isNotEmpty()) conn.setRequestProperty("Referer", site())
-        try {
-            conn.connectTimeout = 15000
-            conn.readTimeout = 20000
-            conn.instanceFollowRedirects = false
-            conn.setRequestProperty("Accept-Encoding", "identity")
-            if (resume > 0) {
-                conn.setRequestProperty("Range", "bytes=$resume-")
-                conn.setRequestProperty("If-Range", x.validator)
-            }
-            val status = conn.responseCode
-            if (x.downloadUrl.isNotEmpty() && status in listOf(301, 302, 303, 307, 308)) {
-                val location =
-                    conn.getHeaderField("Location") ?: throw Limit("Missing download location")
-                val next = URL(conn.url, location).toString()
-                if (redirects >= 4 || !siteMedia(next)) throw Limit("Invalid download redirect")
-                conn.disconnect()
-                return fetch(next, x, redirects + 1)
-            }
-            if (x.downloadUrl.isNotEmpty() && status in listOf(401, 403, 404, 410))
-                throw Limit("Link unavailable. Remove this transfer and choose Download again.")
+        val req = Request.Builder().url(source).header("Accept-Encoding", "identity")
+        if (offset > 0) req.header("Range", "bytes=$offset-").header("If-Range", x.validator)
+        val client = if (site) streamClient else directFiles
+        client.newCall(req.build()).execute().use { res ->
+            val status = res.code
+            if (site && status in listOf(401, 403, 404, 410)) throw LinkExpired()
             if (status >= 500) throw IOException()
-            if (status !in listOf(200, 206)) throw Limit("HTTP $status. Use a direct media link.")
-            val type = conn.contentType.orEmpty().substringBefore(';').lowercase()
-            if (!type.startsWith("video/") && type != "application/octet-stream")
+            if (status !in listOf(200, 206)) throw Limit("HTTP $status. Use a direct video link.")
+            val mime = res.header("Content-Type").orEmpty().substringBefore(';').lowercase()
+            if (!mime.startsWith("video/") && mime != "application/octet-stream")
                 throw Limit("Link is not a video file")
-            val etag = conn.getHeaderField("ETag")?.takeIf { it.startsWith('"') } ?: ""
-            val offset =
+            val etag = res.header("ETag")?.takeIf { it.startsWith('"') }.orEmpty()
+            val start =
                 if (status == 206) {
                     if (
-                        resume == 0L ||
+                        offset == 0L ||
                             etag != x.validator ||
-                            !validRange(conn.getHeaderField("Content-Range"), resume, x.size)
+                            !validRange(res.header("Content-Range"), offset, x.size)
                     )
                         throw Limit("File changed. Remove this transfer and start again.")
-                    resume
+                    offset
                 } else 0L
-            conn.inputStream.use {
-                copy(it, if (offset > 0) x.size else conn.contentLengthLong, offset, etag, true)
-            }
-        } finally {
-            conn.disconnect()
+            val body = res.body ?: throw IOException()
+            copy(
+                body.byteStream(),
+                if (start > 0) x.size else body.contentLength(),
+                start,
+                etag,
+                true,
+            )
         }
     }
 
@@ -419,6 +497,47 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             part.delete()
             throw Limit("No supported video track")
         }
-        db.complete(running.copy(done = count))
+        if (x.folder.isEmpty()) {
+            db.complete(running.copy(done = count))
+            return
+        }
+        val resolver = ctx.contentResolver
+        val folder = Uri.parse(x.folder)
+        val parent =
+            DocumentsContract.buildDocumentUriUsingTree(
+                folder,
+                DocumentsContract.getTreeDocumentId(folder),
+            )
+        val mime =
+            when (part.inputStream().use { it.read() }) {
+                0x1a -> "video/webm"
+                else -> "video/mp4"
+            }
+        val target =
+            DocumentsContract.createDocument(
+                resolver,
+                parent,
+                mime,
+                "R34V-" + key + "-" + x.quality,
+            ) ?: throw Limit("Choose a writable folder and retry.")
+        try {
+            resolver.openOutputStream(target, "w")?.use { output ->
+                part.inputStream().use { input ->
+                    val buf = ByteArray(128 * 1024)
+                    while (true) {
+                        if (isStopped || db.active(key, task) == null) throw CancellationException()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                    }
+                }
+            } ?: throw Limit("Can’t write to this folder.")
+            db.complete(running.copy(done = count, destination = target.toString()))
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(resolver, target) }
+            throw e
+        }
     }
 }
+
+private val directFiles by lazy { okhttp3.OkHttpClient.Builder().followSslRedirects(false).build() }

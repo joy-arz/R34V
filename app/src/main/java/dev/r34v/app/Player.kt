@@ -1,6 +1,5 @@
 package dev.r34v.app
 
-import android.net.Uri
 import android.view.ViewGroup
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -37,7 +36,11 @@ fun rememberPlayer(): ExoPlayer {
                     ctx,
                     androidx.media3.exoplayer
                         .DefaultRenderersFactory(ctx)
-                        .setEnableDecoderFallback(true),
+                        .setEnableDecoderFallback(true)
+                        .apply {
+                            if (android.os.Build.VERSION.SDK_INT == 30)
+                                forceDisableMediaCodecAsynchronousQueueing()
+                        },
                 )
                 .build()
                 .apply {
@@ -63,9 +66,9 @@ fun rememberPlayer(): ExoPlayer {
         player.clearMediaItems()
         if (clip != null) {
             val db = Downloads.get(ctx)
-            val local = db.file(clip.id)
-            if (db.transfers.value[clip.id]?.phase == Phase.Ready && local.exists()) {
-                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(local)), v.seekTo)
+            val local = db.local(clip.id)
+            if (db.transfers.value[clip.id]?.phase == Phase.Ready && local != null) {
+                player.setMediaItem(MediaItem.fromUri(local), v.seekTo)
             } else if (clip.site) {
                 val stream = v.stream
                 if (stream != null && siteMedia(stream.url)) {
@@ -106,7 +109,8 @@ fun rememberPlayer(): ExoPlayer {
     LaunchedEffect(player, clip, v.speed, v.enabled("Loop video")) {
         player.setPlaybackSpeed(v.speed)
         player.repeatMode =
-            if (v.enabled("Loop video")) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            if (v.enabled("Loop video") || v.shortPlayback) Player.REPEAT_MODE_ONE
+            else Player.REPEAT_MODE_OFF
     }
     LaunchedEffect(player, clip) {
         if (clip != null)
@@ -170,6 +174,7 @@ fun Watch(c: Clip, player: ExoPlayer) {
         val listener =
             object : Player.Listener {
                 override fun onPlayerError(e: PlaybackException) {
+                    Diagnostics.record(Event.PLAYER, e)
                     val rendererFailed =
                         (e as? androidx.media3.exoplayer.ExoPlaybackException)?.type ==
                             androidx.media3.exoplayer.ExoPlaybackException.TYPE_RENDERER
@@ -177,7 +182,10 @@ fun Watch(c: Clip, player: ExoPlayer) {
                 }
 
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_READY) error = false
+                    if (state == Player.STATE_READY) {
+                        error = false
+                        retryRenderer = false
+                    }
                 }
             }
         player.addListener(listener)
@@ -187,31 +195,22 @@ fun Watch(c: Clip, player: ExoPlayer) {
         Box(
             Modifier.fillMaxWidth()
                 .background(Color.Black)
-                .then(if (v.fullscreen) Modifier.fillMaxHeight() else Modifier.fillMaxHeight(.31f))
+                .then(
+                    if (v.fullscreen) Modifier.fillMaxHeight() else Modifier.aspectRatio(16f / 9f)
+                )
         ) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
-                        this.player = player
+                        useController = false
                         layoutParams = ViewGroup.LayoutParams(-1, -1)
-                        setShowNextButton(false)
-                        setShowPreviousButton(false)
-                        setShowFastForwardButton(false)
-                        setShowRewindButton(false)
-                        setShowSubtitleButton(true)
-                        findViewById<androidx.media3.ui.DefaultTimeBar>(
-                                androidx.media3.ui.R.id.exo_progress
-                            )
-                            ?.apply {
-                                setPlayedColor(0xFFDB434E.toInt())
-                                setScrubberColor(0xFFDB434E.toInt())
-                            }
                     }
                 },
                 update = { it.player = player },
                 modifier = Modifier.matchParentSize(),
                 onRelease = { it.player = null },
             )
+            if (!error) key(c.id, v.playbackRequest) { VideoControls(player) }
             if (error)
                 Column(
                     Modifier.background(Ink).fillMaxSize().padding(18.dp),
@@ -227,22 +226,11 @@ fun Watch(c: Clip, player: ExoPlayer) {
                         }
                     }
                 }
-            Row(
-                Modifier.align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(.34f)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Tool(icons.KeyboardArrowDown, "Minimise") {
+            if (error)
+                Tool(icons.KeyboardArrowDown, "Close video") {
                     v.fullscreen = false
                     v.showPlayer = false
                 }
-                Spacer(Modifier.weight(1f))
-                Tool(icons.Speed, "Playback speed and looping") { v.dialog = Page("Playback") }
-                Tool(if (v.fullscreen) icons.FullscreenExit else icons.Fullscreen, "Full screen") {
-                    v.fullscreen = !v.fullscreen
-                }
-            }
         }
         if (!v.fullscreen)
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {

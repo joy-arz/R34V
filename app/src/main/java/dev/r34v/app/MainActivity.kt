@@ -93,7 +93,8 @@ class MainActivity : ComponentActivity() {
             val secure =
                 v.enabled("Secure screen") ||
                     v.page.screen in accessForms ||
-                    v.page.screen in privateRoutes
+                    v.page.screen in privateRoutes ||
+                    v.page.screen == "Diagnostics"
             val full = v.fullscreen
             LaunchedEffect(secure, full) {
                 if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -104,10 +105,7 @@ class MainActivity : ComponentActivity() {
                 controller.isAppearanceLightStatusBars = false
                 controller.isAppearanceLightNavigationBars = false
             }
-            CompositionLocalProvider(
-                LocalLibrary provides v,
-                LocalTransfers provides files,
-            ) {
+            CompositionLocalProvider(LocalLibrary provides v, LocalTransfers provides files) {
                 MaterialTheme(
                     colorScheme =
                         darkColorScheme(
@@ -300,10 +298,16 @@ fun Cover(c: Clip, mod: Modifier = Modifier, avatar: Boolean = false, progress: 
                         val retriever = android.media.MediaMetadataRetriever()
                         try {
                             if (c.sample) {
-                                ctx.assets.openFd(c.source(360).removePrefix("asset:///")).use { file ->
-                                    retriever.setDataSource(file.fileDescriptor, file.startOffset, file.length)
+                                ctx.assets.openFd(c.source(360).removePrefix("asset:///")).use {
+                                    file ->
+                                    retriever.setDataSource(
+                                        file.fileDescriptor,
+                                        file.startOffset,
+                                        file.length,
+                                    )
                                 }
-                            } else if (ready) retriever.setDataSource(Downloads.get(ctx).file(c.id).path)
+                            } else if (ready)
+                                retriever.setDataSource(ctx, Downloads.get(ctx).local(c.id)!!)
                             else retriever.setDataSource(ctx, Uri.parse(c.uri))
                             if (android.os.Build.VERSION.SDK_INT >= 27)
                                 retriever
@@ -327,9 +331,7 @@ fun Cover(c: Clip, mod: Modifier = Modifier, avatar: Boolean = false, progress: 
         mod.clip(if (avatar) CircleShape else Shape12).background(Panel),
         contentAlignment = Alignment.Center,
     ) {
-        if (
-            !hide && !avatar && !ready && c.thumbnail.isNotEmpty() && siteMedia(c.thumbnail)
-        ) {
+        if (!hide && !avatar && !ready && c.thumbnail.isNotEmpty() && siteMedia(c.thumbnail)) {
             coil.compose.AsyncImage(
                 model = c.thumbnail,
                 imageLoader = v.images,
@@ -539,7 +541,15 @@ fun Root() {
             val page = v.page
             val canBrowse = page.screen in listOf("Home", "Search")
             if (canBrowse) SourceBar(v)
-            if (page.screen in memberRoutes) {
+            if (page.screen == "Diagnostics") {
+                Box(Modifier.weight(1f)) { DiagnosticPanel() }
+            } else if (page.screen == "Batch download") {
+                Box(Modifier.weight(1f)) { BatchScreen(v) }
+            } else if (page.screen == "Connection" || page.screen == "Updates") {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    if (page.screen == "Connection") Connections() else Updates()
+                }
+            } else if (page.screen in memberRoutes) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     key(page, v.member, v.signedIn) { MemberScreen(page) }
                 }

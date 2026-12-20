@@ -142,6 +142,18 @@ internal fun MemberScreen(page: Page) {
             MemberColumn { SignInGate() }
             return
         }
+        screen == "Tag review" -> {
+            ReviewScreen(v)
+            return
+        }
+        screen == "Activity" || screen == "Announcements" -> {
+            ActivityScreen(v, screen == "Activity")
+            return
+        }
+        screen == "Tag details" -> {
+            MemberColumn { Wiki(page.key) }
+            return
+        }
         screen == "Compare tags" -> {
             CompareTags()
             return
@@ -197,7 +209,13 @@ internal fun MemberScreen(page: Page) {
                         "Account saves" -> AccountSaves(data, doc)
                         "Comments" -> CommentHeader(data, doc)
                         "Report video" -> Report(data, doc)
-                        "Edit profile" -> ProfileEditor(data, doc)
+                        "Edit profile" -> {
+                            ProfileEditor(data, doc)
+                            AccountChanges(data, doc)
+                        }
+                        "My uploads" -> Publishing(data, doc)
+                        "Upload video",
+                        "Edit upload" -> UploadForm(data, doc)
                         "Conversation" ->
                             Label(
                                 doc.caption(
@@ -212,14 +230,25 @@ internal fun MemberScreen(page: Page) {
                         "Member playlists",
                         "Member videos",
                         "Member favorites" -> Label(doc.caption(".ma-hero__id h1"), 17, bold = true)
-                        "Online playlist" ->
-                            Label(
-                                doc.caption(".ma-hero__id h1,.ma-card__h h1,.main-container h1"),
-                                18,
-                                bold = true,
-                            )
+                        "Artist",
+                        "Character" -> IndexProfile(data, doc)
+                        "Online playlist" -> OnlineListOptions(data, doc)
                     }
                 }
+                if (screen == "My uploads")
+                    for (part in data.pages) {
+                        val existing = part.clips.map { it.id.removePrefix("r34v-") }.toSet()
+                        items(
+                            part.document.select("[data-rdm-item][data-id]").filter {
+                                it.attr("data-id") !in existing
+                            }
+                        ) {
+                            Label(it.caption(".ma-v__t,.title,h3"), 16, bold = true)
+                            UploadOptions(data, part.document, it.attr("data-id"))
+                        }
+                    }
+                if (screen in videoLists || screen == "Related videos")
+                    item { BatchEntry(data.pages.flatMap { it.clips }) }
                 for (part in data.pages) {
                     items(part.links, key = { "url-" + it.url }) { row ->
                         if (row.screen == "Anonymous") {
@@ -236,7 +265,13 @@ internal fun MemberScreen(page: Page) {
                                 },
                                 row.detail,
                             ) {
-                                if (row.screen == "Browse") v.openLive(row.url)
+                                if (row.screen == "Browse")
+                                    when (screen) {
+                                        "Top artists" -> v.go("Artist", row.url)
+                                        "Top characters" -> v.go("Character", row.url)
+                                        "Tag dictionary" -> v.go("Tag details", row.url)
+                                        else -> v.openLive(row.url)
+                                    }
                                 else v.go(row.screen, row.url)
                             }
                     }
@@ -251,12 +286,17 @@ internal fun MemberScreen(page: Page) {
                         key = { "clip-" + it.id },
                     ) { clip ->
                         CardVideo(v.card(clip), true)
+                        if (screen == "My uploads")
+                            UploadOptions(data, part.document, clip.id.removePrefix("r34v-"))
                         if (
                             url.startsWith(site("my/")) &&
                                 screen in
                                     setOf("Online playlist", "Favorites", "Watch later online")
                         )
-                            RemoveSave(data, clip)
+                            Column {
+                                RemoveSave(data, clip)
+                                if (screen == "Online playlist") MoveClip(data, clip)
+                            }
                     }
                 }
                 if (screen == "Conversation") item { MessageComposer(data, doc) }
@@ -277,6 +317,10 @@ internal fun MemberScreen(page: Page) {
                                 "Member",
                                 "My profile",
                                 "Conversation",
+                                "Artist",
+                                "Character",
+                                "Upload video",
+                                "Edit upload",
                             )
                 ) {
                     item {
@@ -350,26 +394,5 @@ private fun CommunitySearch(data: MemberLoad) {
         }
         Entry("Tagging leaderboard", icons.Leaderboard) { data.v.go("Tagging leaderboard") }
         Section("Members", "Top contributors") { data.v.go("Top contributors") }
-    }
-}
-
-@Composable
-private fun CompareTags() {
-    val v = LocalLibrary.current
-    var left by remember { mutableStateOf("") }
-    var right by remember { mutableStateOf("") }
-    MemberColumn {
-        Label("Search each tag separately or look for videos matching both.", 15, Muted)
-        MemberField("First tag", left) { left = it }
-        MemberField("Second tag", right) { right = it }
-        fun search(term: String) {
-            if (term.isNotBlank()) v.openLive(liveSearch(term))
-        }
-        Primary("Search both tags", left.isNotBlank() && right.isNotBlank()) {
-            if (left.isNotBlank() && right.isNotBlank()) search(left.trim() + " " + right.trim())
-        }
-        listOf(left, right)
-            .filter { it.isNotBlank() }
-            .forEach { Entry(it, icons.Tag) { search(it) } }
     }
 }

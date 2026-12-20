@@ -40,10 +40,16 @@ class SiteFeed {
         next = withSort(url, order)
     }
 
-    suspend fun advance(url: String, expected: Int) {
+    suspend fun advance(url: String, expected: Int, v: Library) {
         if (next != url || version != expected) return
         try {
-            val page = Rule34Video.list(url)
+            val page =
+                if (v.signedIn && !v.privateSession) {
+                    val doc = v.member.page(url)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        Rule34Video.parseListing(url, doc)
+                    }
+                } else Rule34Video.list(url)
             if (version != expected || next != url) return
             seen.add(url)
             val added = page.videos.filter { ids.add(it.id) }
@@ -78,17 +84,25 @@ fun NativeFeed(v: Library, search: Boolean) {
     val state = feed.scroll
     val version = feed.version
     val showResults = !search || feed.start != site()
+    var filters by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(search && !showResults) }
+    val personalized = feed.start.startsWith(site("for-you/"))
     fun submit() {
-        if (v.onlineQuery.isBlank()) return
+        if (v.onlineQuery.isBlank() && v.onlineFilter == SearchFilters()) return
+        filters = false
+        editing = false
         focus.clearFocus()
-        feed.reset(liveSearch(v.onlineQuery))
+        feed.reset(v.onlineFilter.address(v.onlineQuery))
     }
     Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
         if (search) {
             val request = remember { FocusRequester() }
             OutlinedTextField(
                 v.onlineQuery,
-                { v.onlineQuery = it.take(200) },
+                {
+                    v.onlineQuery = it.take(200)
+                    editing = true
+                },
                 Modifier.fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .focusRequester(request),
@@ -97,9 +111,30 @@ fun NativeFeed(v: Library, search: Boolean) {
                 shape = Shape12,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
-                trailingIcon = { Tool(icons.Search, "Submit search", Tint) { submit() } },
+                trailingIcon = {
+                    Row {
+                        Tool(
+                            icons.Tune,
+                            "Filters",
+                            if (v.onlineFilter == SearchFilters()) Paper else Tint,
+                        ) {
+                            focus.clearFocus()
+                            filters = !filters
+                            editing = false
+                        }
+                        Tool(icons.Search, "Submit search", Tint) { submit() }
+                    }
+                },
             )
             LaunchedEffect(Unit) { if (!showResults) request.requestFocus() }
+        }
+        if (search && filters) {
+            SearchOptions(v) { submit() }
+            return@Column
+        }
+        if (search && editing) {
+            Suggestions(v) { submit() }
+            return@Column
         }
         if (!showResults) return@Column
         val sorts =
@@ -119,19 +154,42 @@ fun NativeFeed(v: Library, search: Boolean) {
             item("sorts") {
                 Strip {
                     Tool(icons.Refresh, "Refresh videos") { feed.reset(feed.start, feed.sort) }
-                    sorts.forEach { (title, order) ->
-                        Pill(title, feed.sort == order) { feed.reset(feed.start, order) }
+                    if (!search) {
+                        if (feed.start != site()) Pill("Home") { feed.reset(site()) }
+                        Pill("For you", personalized) { feed.reset(site("for-you/")) }
+                        Pill("Short loops", feed.start.contains("duration_to=60")) {
+                            feed.reset(site("latest-updates/?duration_to=60"))
+                        }
                     }
+                    if (!personalized)
+                        sorts.forEach { (title, order) ->
+                            Pill(title, feed.sort == order) { feed.reset(feed.start, order) }
+                        }
                 }
             }
+            if (personalized)
+                item {
+                    if (!v.signedIn || v.privateSession)
+                        Label(
+                            "Guest recommendations · Sign in and leave private mode for your feed",
+                            14,
+                            Muted,
+                        )
+                    else Label("Your recommendations", 16, bold = true)
+                }
+            if (feed.rows.isNotEmpty()) item("batch") { BatchEntry(feed.rows) }
             items(feed.rows, key = { it.id }) { raw ->
                 val c = v.card(raw)
-                if (c.terms.none { it in v.ids("Muted") }) CardVideo(c)
+                if (c.terms.none { it in v.ids("Muted") }) {
+                    CardVideo(c)
+                    if (personalized && v.signedIn && !v.privateSession) Feedback(c, v, feed)
+                }
             }
             item("status") {
                 when {
                     feed.error.isNotEmpty() -> {
                         Label(feed.error, 15, Muted, mod = Modifier.padding(vertical = 12.dp))
+                        Entry("Connection test", icons.Wifi) { v.go("Connection") }
                         Primary("Retry") {
                             feed.error = ""
                             feed.tries++
@@ -163,8 +221,8 @@ fun NativeFeed(v: Library, search: Boolean) {
                         (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= count - 2
                 }
             }
-        if (upcoming != null && feed.error.isEmpty() && closeToEnd)
-            LaunchedEffect(version, upcoming, feed.tries) { feed.advance(upcoming, version) }
+        if (!v.restoring && upcoming != null && feed.error.isEmpty() && closeToEnd)
+            LaunchedEffect(version, upcoming, feed.tries) { feed.advance(upcoming, version, v) }
     }
 }
 
@@ -188,11 +246,14 @@ fun SiteAction(c: Clip, download: Boolean, save: (Variant) -> Unit) {
                         }
                     } else Rule34Video.resolve(c.uri)
             if (download)
-                chosen = detail.downloads.indexOfFirst { it.height == v.quality }.coerceAtLeast(0)
+                chosen =
+                    detail.downloads
+                        .indexOf(preferredVariant(detail.downloads, v.quality))
+                        .coerceAtLeast(0)
             info = detail
             if (!download) {
                 val best =
-                    detail.streams.firstOrNull { it.height == v.quality }
+                    preferredVariant(detail.streams, v.quality)
                         ?: detail.streams.firstOrNull()
                         ?: throw SiteError("This video has no supported stream.")
                 v.begin(

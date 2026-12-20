@@ -10,6 +10,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -137,7 +139,7 @@ internal fun parseResult(text: String): JSONObject {
                 "pass" -> "Check your sign-in details or reset your password."
                 "email" -> "Check your email address."
                 "display_name" -> "Choose another display name."
-                "title" -> "Choose another playlist title."
+                "title" -> "Check the title and try again."
                 else -> "Rule34Video declined the request. Check your details and permissions."
             }
         )
@@ -146,7 +148,7 @@ internal fun parseResult(text: String): JSONObject {
 }
 
 internal class MemberClient(
-    builder: OkHttpClient.Builder = OkHttpClient.Builder(),
+    builder: OkHttpClient.Builder = SiteNetwork.builder(),
     store: SessionStore? = null,
 ) {
     private val jar = MemberCookies(store)
@@ -169,6 +171,10 @@ internal class MemberClient(
             .retryOnConnectionFailure(false)
             .callTimeout(28, TimeUnit.SECONDS)
             .build()
+
+    internal fun resetConnections() = http.connectionPool.evictAll()
+
+    private val reads = http.newBuilder().retryOnConnectionFailure(true).build()
     private val writes = Mutex()
     @Volatile
     var active = false
@@ -176,7 +182,7 @@ internal class MemberClient(
 
     private suspend fun execute(request: Request, limit: Long = 4 * MiB): ByteArray =
         suspendCancellableCoroutine { cont ->
-            val call = http.newCall(request)
+            val call = (if (request.method == "GET") reads else http).newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
                 object : Callback {
@@ -229,7 +235,7 @@ internal class MemberClient(
         if (!firstParty(address)) unsupported()
         return Request.Builder()
             .url(address)
-            .header("User-Agent", "R34V/0.4.0 (Android)")
+            .header("User-Agent", "R34V/0.5.0 (Android)")
             .header("Accept", if (json) "application/json" else "text/html,application/xhtml+xml")
             .header("Cache-Control", "no-store")
             .apply { if (json) header("X-Requested-With", "XMLHttpRequest") }
@@ -257,6 +263,30 @@ internal class MemberClient(
             512 * 1024L,
         )
     }
+
+    internal suspend fun json(url: String, referer: String = site()): JSONObject =
+        withContext(Dispatchers.IO) {
+            JSONObject(
+                execute(request(url, true).header("Referer", referer).build()).decodeToString()
+            )
+        }
+
+    internal suspend fun feedback(id: String, kind: String) =
+        writes.withLock {
+            if (!active) throw SignedOut()
+            require(id.toLongOrNull() != null && kind in setOf("not_interested", "seen"))
+            val token = json(site("for_you.php?action=state"), site("for-you/")).optString("token")
+            if (token.isBlank()) throw SignedOut()
+            val req =
+                request(site("for_you.php?action=feedback"), true)
+                    .header("Referer", site("for-you/"))
+                    .header("Origin", site().dropLast(1))
+                    .header("X-ForYou-CSRF", token)
+                    .post(FormBody.Builder().add("video_id", id).add("kind", kind).build())
+                    .build()
+            if (JSONObject(execute(req).decodeToString()).optString("status") != "ok")
+                throw SiteError("The site declined this feedback.")
+        }
 
     suspend fun directory(url: String, screen: String): MemberPage {
         val ranks = screen == "Tagging leaderboard"
@@ -377,9 +407,22 @@ internal class MemberClient(
                         "send_message",
                         "send_message_complete",
                         "edit_comment",
+                        "delete_playlists",
+                        "delete_from_uploaded",
                         "ignore_conversation",
                     )
             post(url, fields + ("action" to action), secured)
+        }
+
+    suspend fun moveItem(id: String, video: String, to: Int) =
+        writes.withLock {
+            if (!active) throw SignedOut()
+            require(id.toLong() > 0 && video.toLong() > 0 && to > 0)
+            post(
+                site("playlist_order.php"),
+                mapOf("playlist_id" to id, "move_video_id" to video, "move_to" to to.toString()),
+                true,
+            )
         }
 
     suspend fun submit(form: Element, fields: Map<String, String>) {
@@ -391,6 +434,101 @@ internal class MemberClient(
             unsupported()
         mutate(endpoint, form.field("action"), form.hidden() + fields)
     }
+
+    suspend fun upload(
+        form: Element,
+        stream: java.io.InputStream,
+        total: Long,
+        progress: suspend (Float) -> Unit,
+    ): String =
+        withContext(Dispatchers.IO) {
+            if (!active) throw SignedOut()
+            val endpoint = form.absUrl("action")
+            if (
+                form.field("action") != "upload_file" ||
+                    endpoint.isBlank() ||
+                    !firstParty(endpoint.toHttpUrl()) ||
+                    !firstParty(form.baseUri().toHttpUrl())
+            )
+                unsupported()
+            if (total <= 0) throw SiteError("Choose a local video with a known size.")
+            val key =
+                java.security.SecureRandom().let { r ->
+                    (1..32).joinToString("") { r.nextInt(10).toString() }
+                }
+            val size = 9437184
+            val count = 1L + (total - 1) / size
+            val buffer = ByteArray(minOf(total, size.toLong()).toInt())
+            suspend fun chunk(index: Long, length: Int): JSONObject {
+                if (!active) throw SignedOut()
+                val parts = MultipartBody.Builder().setType(MultipartBody.FORM)
+                mapOf(
+                        "filename" to key,
+                        "upload_option" to "file",
+                        "chunks" to count.toString(),
+                        "index" to index.toString(),
+                        "size" to total.toString(),
+                    )
+                    .forEach { (k, v) -> parts.addFormDataPart(k, v) }
+                if (length > 0)
+                    parts.addFormDataPart(
+                        "content",
+                        "blob",
+                        buffer.toRequestBody("application/octet-stream".toMediaType(), 0, length),
+                    )
+                val req =
+                    request(endpoint, true)
+                        .header("Origin", site().dropLast(1))
+                        .header("Referer", form.baseUri())
+                        .post(parts.build())
+                        .build()
+                return parseResult(execute(req).decodeToString())
+            }
+            val input = java.io.DataInputStream(stream)
+            var done = 0L
+            for (index in 1L..count) {
+                ensureActive()
+                val length = minOf(total - done, size.toLong()).toInt()
+                input.readFully(buffer, 0, length)
+                chunk(index, length)
+                done += length
+                progress(done.toFloat() / total)
+            }
+            val hash = chunk(0, 0).getJSONObject("data").getString("filename")
+            if (!hash.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) unsupported()
+            hash
+        }
+
+    suspend fun review(action: String, fields: Map<String, String>): JSONObject =
+        writes.withLock {
+            if (!active) throw SignedOut()
+            require(
+                action in
+                    setOf(
+                        "lb_name",
+                        "next",
+                        "answer",
+                        "mod_resolve",
+                        "desk_notice_seen",
+                        "mod_undo",
+                    )
+            )
+            val token =
+                json(site("community_review.php?action=state"), site("review/")).optString("token")
+            if (token.isBlank()) unsupported()
+            val body = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
+            val req =
+                request(site("community_review.php?action=" + action), true)
+                    .header("X-Review-CSRF", token)
+                    .header("Origin", site().dropLast(1))
+                    .header("Referer", site("review/"))
+                    .post(body)
+                    .build()
+            val reply = JSONObject(execute(req).decodeToString())
+            if (reply.optString("status") != "ok")
+                throw SiteError("Review unavailable. Check eligibility and try refreshing.")
+            reply
+        }
 
     suspend fun logout() {
         active = false

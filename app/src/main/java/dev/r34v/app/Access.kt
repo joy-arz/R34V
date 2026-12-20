@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -97,6 +98,13 @@ internal fun Account() {
             Section("Rule34Video")
             Entry("My profile", icons.Person) { v.go("My profile") }
             Entry("Inbox", icons.MailOutline) { v.go("Inbox") }
+            Entry("Activity", icons.NotificationsNone) { v.go("Activity") }
+            Entry(
+                "Tag review",
+                androidx.compose.material.icons.Icons.AutoMirrored.Rounded.FactCheck,
+            ) {
+                v.go("Tag review")
+            }
             Section("Account library")
             Entry("Favorites", icons.FavoriteBorder) { v.go("Favorites") }
             Entry("Watch later", icons.Schedule) { v.go("Watch later online") }
@@ -106,6 +114,7 @@ internal fun Account() {
             Entry("Subscriptions", icons.Subscriptions) { v.go("Subscriptions") }
         }
         HorizontalDivider(color = Panel)
+        Entry("Announcements", icons.Campaign) { v.go("Announcements") }
         Entry("Community", icons.People, "Search members and view profiles") { v.go("Community") }
         Entry("Public playlists", icons.LibraryMusic) { v.go("Public playlists") }
         Entry("Browse & support", icons.Language) { v.go("Website") }
@@ -208,7 +217,10 @@ internal fun Access(screen: String) {
             Entry("Terms & privacy", icons.Description) { v.go("Terms & privacy") }
             SwitchRow("I am 18 or older and agree to the terms", agree) { agree = it }
         }
-        if (failure.isNotEmpty()) Label(failure, 15, Tint)
+        if (failure.isNotEmpty()) {
+            Label(failure, 15, Tint)
+            Entry("Connection test", icons.Wifi) { v.go("Connection") }
+        }
         val f = form
         if (f == null) {
             if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -246,6 +258,8 @@ internal fun Access(screen: String) {
                                 while (v.stack.size > 1 && v.page.screen in accessForms) v.stack
                                     .removeAt(v.stack.lastIndex)
                                 v.signedIn = true
+                                v.homeFeed.reset(v.homeFeed.start, v.homeFeed.sort)
+                                v.searchFeed.reset(v.searchFeed.start, v.searchFeed.sort)
                                 ctx.note("Signed in")
                             } else complete = true
                         } catch (e: CancellationException) {

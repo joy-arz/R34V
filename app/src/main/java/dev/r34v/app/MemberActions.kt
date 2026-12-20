@@ -16,20 +16,29 @@ import org.jsoup.nodes.Element
 @Composable
 internal fun NewPlaylist(data: MemberLoad) {
     var title by remember { mutableStateOf("") }
+    var privateList by remember { mutableStateOf(true) }
     var creating by remember { mutableStateOf(false) }
     Column {
-        if (!creating) Entry("New private playlist", icons.Add) { creating = true }
+        if (!creating) Entry("New playlist", icons.Add) { creating = true }
         else {
             MemberField("Playlist title", title) { title = it.take(150) }
+            SwitchRow("Private playlist", privateList) { privateList = it }
             Strip {
-                Pill("Create private playlist", title.isNotBlank()) {
+                Pill(
+                    if (privateList) "Create private playlist" else "Publish playlist",
+                    title.isNotBlank(),
+                ) {
                     val name = title.trim()
                     if (name.isNotEmpty())
                         data.send("Playlist created") {
                             mutate(
                                 site("create-playlist/"),
                                 "add_new_complete",
-                                mapOf("title" to name, "description" to "", "is_private" to "1"),
+                                mapOf(
+                                    "title" to name,
+                                    "description" to "",
+                                    "is_private" to if (privateList) "1" else "0",
+                                ),
                             )
                             creating = false
                             title = ""
@@ -292,7 +301,17 @@ internal fun CommentHeader(data: MemberLoad, doc: Document) {
 
 @Composable
 internal fun CommentItem(data: MemberLoad, c: Comment, doc: Document) {
-    Column(Modifier.padding(vertical = 10.dp)) {
+    Column(
+        Modifier.padding(start = if (c.parent.isEmpty()) 0.dp else 20.dp).padding(vertical = 10.dp)
+    ) {
+        if (c.parent.isNotBlank())
+            Label(
+                "In reply to " +
+                    (data.pages.flatMap { it.comments }.find { it.id == c.parent }?.name
+                        ?: "#" + c.parent),
+                13,
+                Muted,
+            )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Label(
                 c.name,
@@ -309,6 +328,41 @@ internal fun CommentItem(data: MemberLoad, c: Comment, doc: Document) {
         Label(c.text, 15, mod = Modifier.padding(vertical = 6.dp))
         if (data.v.signedIn) {
             val el = doc.selectFirst("[data-comment-id=" + c.id + "]")
+            val original = data.pages.firstOrNull()?.document
+            val form = original?.actionForm("add_comment")
+            val field = form?.selectFirst("textarea[name=comment],textarea[name=message]")
+            if (form != null && field != null) {
+                val parentKey =
+                    listOf("parent_id", "reply_to", "reply_to_comment_id", "parent_comment_id")
+                        .firstOrNull { form.selectFirst("[name=$it]") != null }
+                var writing by remember { mutableStateOf(false) }
+                var reply by remember { mutableStateOf("") }
+                TextButton(onClick = { writing = !writing }) {
+                    Text(if (writing) "Cancel" else if (parentKey == null) "Mention" else "Reply")
+                }
+                if (writing) {
+                    MemberField("Public reply to " + c.name, reply, multi = true) { reply = it }
+                    Primary("Post reply", reply.isNotBlank()) {
+                        val message = reply.trim()
+                        if (message.isNotBlank())
+                            data.send("Reply submitted") {
+                                val fields =
+                                    mutableMapOf(
+                                        "video_id" to
+                                            (siteId(data.page.key)?.removePrefix("r34v-")
+                                                ?: unsupported()),
+                                        field.attr("name") to
+                                            if (parentKey == null) "@" + c.name + " " + message
+                                            else message,
+                                    )
+                                if (parentKey != null) fields[parentKey] = c.id
+                                submit(form, fields)
+                                writing = false
+                                reply = ""
+                            }
+                    }
+                }
+            }
             val editForm = doc.actionForm("edit_comment")
             val input = editForm?.selectFirst("textarea[name=comment],textarea[name=entry]")
             if (el?.selectFirst(".comment-edit") != null && editForm != null && input != null) {

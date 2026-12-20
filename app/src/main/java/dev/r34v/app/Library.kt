@@ -31,7 +31,7 @@ data class Clip(
     val remote
         get() = !sample && linkType(uri) == LinkType.Media
 
-    fun source(q: Int) = if (sample) "asset:///reel_${art}_$q.mp4" else uri
+    fun source(q: Int) = if (sample) "asset:///reel_${art}_${sampleQuality(q)}.mp4" else uri
 
     val terms
         get() = listOf(title, author) + tags
@@ -62,6 +62,11 @@ data class Page(val screen: String, val key: String = "")
 
 class Library(app: Application) : AndroidViewModel(app) {
     private val prefs = app.prefs()
+
+    init {
+        SiteNetwork.secureDns = prefs.getBoolean("setting:Encrypted DNS", false)
+    }
+
     private val raw = JSONArray(prefs.getString("clips", "[]") ?: "[]")
     private val sessionStore = EncryptedSession(app)
     internal var member by mutableStateOf(MemberClient(store = sessionStore))
@@ -71,7 +76,13 @@ class Library(app: Application) : AndroidViewModel(app) {
     internal fun clearSession() {
         val previous = member
         signedIn = false
+        batchClips = emptyList()
         previous.forget()
+        homeFeed.reset(site())
+        searchFeed.reset(site())
+        onlineQuery = ""
+        onlineFilter = SearchFilters()
+        images.memoryCache?.clear()
         member = MemberClient(store = sessionStore)
         if (current?.site == true) stopPlayback()
         selected = null
@@ -95,6 +106,8 @@ class Library(app: Application) : AndroidViewModel(app) {
     var online by mutableStateOf(prefs.getBoolean("sourceOnline", true))
         private set
 
+    internal var onlineFilter by mutableStateOf(SearchFilters())
+    internal var batchClips by mutableStateOf<List<Clip>>(emptyList())
     var onlineQuery by mutableStateOf("")
     var stream by mutableStateOf<Variant?>(null)
     var playingInfo by mutableStateOf<VideoInfo?>(null)
@@ -141,6 +154,17 @@ class Library(app: Application) : AndroidViewModel(app) {
     var accepted by mutableStateOf(prefs.getBoolean("accepted", false))
     var hidden by mutableStateOf(false)
     var privateSession by mutableStateOf(false)
+        private set
+
+    fun privateMode(on: Boolean) {
+        privateSession = on
+        Diagnostics.paused = on
+        homeFeed.reset(site())
+        searchFeed.reset(site())
+        onlineQuery = ""
+        onlineFilter = SearchFilters()
+    }
+
     var shared by mutableStateOf("")
     var dialog by mutableStateOf<Page?>(null)
     var query by mutableStateOf("")
@@ -165,7 +189,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     var seekTo by mutableLongStateOf(0)
     var speed by mutableFloatStateOf(prefs.getFloat("speed", 1f))
     var quality by mutableIntStateOf(prefs.getInt("quality", 720))
-    var quota by mutableIntStateOf(prefs.getInt("quota", 3))
+    var quota by mutableIntStateOf(quotaChoice(prefs.getInt("quota", 10)))
     val page
         get() = stack.last()
 
@@ -356,7 +380,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     fun play(c: Clip, at: Long? = null) {
         if (c.site) {
             val db = Downloads.get(getApplication())
-            if (db.transfers.value[c.id]?.phase != Phase.Ready || !db.file(c.id).exists()) {
+            if (db.transfers.value[c.id]?.phase != Phase.Ready || db.local(c.id) == null) {
                 if (!watchPage(c.uri)) {
                     openLive(c.uri)
                     return
@@ -370,8 +394,12 @@ class Library(app: Application) : AndroidViewModel(app) {
         begin(c, at)
     }
 
+    var shortPlayback by mutableStateOf(false)
+
     fun begin(c: Clip, at: Long?, info: VideoInfo? = null, variant: Variant? = null) {
         dialog = null
+        shortPlayback =
+            homeFeed.start.contains("duration_to=60") && homeFeed.rows.any { it.id == c.id }
         playingInfo = info
         stream = variant
         seekTo =

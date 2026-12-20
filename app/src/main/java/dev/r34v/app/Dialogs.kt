@@ -89,7 +89,7 @@ fun Dialogs(page: Page) {
     var name by remember { mutableStateOf(c?.title.orEmpty()) }
     var tags by remember { mutableStateOf(c?.tags?.joinToString(", ").orEmpty()) }
     var error by remember { mutableStateOf("") }
-    var q by remember { mutableIntStateOf(v.quality) }
+    var q by remember { mutableIntStateOf(sampleQuality(v.quality)) }
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(16.dp).heightIn(max = 680.dp),
@@ -380,7 +380,7 @@ fun Dialogs(page: Page) {
                                                     android.Manifest.permission.POST_NOTIFICATIONS
                                                 )
                                             v.keep(c)
-                                            db.start(c, choice.height, choice.url)
+                                            db.start(c, choice.height, choice.url, v.signedIn)
                                             v.showPlayer = false
                                             v.go("Downloads")
                                         }
@@ -412,7 +412,7 @@ fun Dialogs(page: Page) {
                                             }
                                         } else
                                             Label(
-                                                "Original quality · App-private storage. Save only videos you have permission to keep.",
+                                                "Original quality · Uses your selected download folder. Save only videos you have permission to keep.",
                                                 15,
                                                 Muted,
                                             )

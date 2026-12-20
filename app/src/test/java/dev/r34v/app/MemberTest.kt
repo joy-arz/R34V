@@ -244,4 +244,53 @@ class MemberTest {
         assertFalse(entries.first().title.contains("Hidden"))
         assertEquals(site("members/28/"), entries.last().url)
     }
+
+    @Test
+    fun nativeUploadAndReviewUseSiteTokens() = runBlocking {
+        val chunks = mutableListOf<String>()
+        var token = ""
+        val client =
+            MemberClient(
+                builder { req ->
+                    when (req.url.encodedPath) {
+                        "/login/" -> if (req.method == "GET") login else ok
+                        "/my/" -> """<a href="/logout/">Sign out</a>"""
+                        "/upload/" -> {
+                            val buf = okio.Buffer()
+                            req.body!!.writeTo(buf)
+                            chunks += buf.readUtf8()
+                            """{"status":"success","data":{"filename":"clip01"}}"""
+                        }
+                        "/community_review.php" ->
+                            if (req.method == "GET") """{"token":"test-token"}"""
+                            else {
+                                token = req.header("X-Review-CSRF").orEmpty()
+                                """{"status":"ok"}"""
+                            }
+                        else -> error("Unexpected endpoint")
+                    }
+                }
+            )
+        client.access(
+            "Sign in",
+            client.page(site("login/")).actionForm("login")!!,
+            mapOf("username" to "sample", "pass" to "test"),
+        )
+        val form =
+            Jsoup.parse(
+                    """<form action="/upload/"><input name="action" value="upload_file"></form>""",
+                    site("upload/"),
+                )
+                .selectFirst("form")!!
+        var progress = 0f
+        assertEquals("clip01", client.upload(form, "test".byteInputStream(), 4) { progress = it })
+        assertEquals(1f, progress)
+        assertEquals(2, chunks.size)
+        assertTrue(chunks[0].contains("blob"))
+        assertFalse(chunks[1].contains("blob"))
+        form.attr("action", "https://example.org/")
+        assertTrue(runCatching { client.upload(form, "test".byteInputStream(), 4) {} }.isFailure)
+        client.review("lb_name", mapOf("value" to "0"))
+        assertEquals("test-token", token)
+    }
 }
