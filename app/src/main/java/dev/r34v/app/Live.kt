@@ -1,0 +1,249 @@
+package dev.r34v.app
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+
+class SiteFeed {
+    val rows = mutableStateListOf<Clip>()
+    private val seen = mutableSetOf<String>()
+    private val ids = mutableSetOf<String>()
+    var scroll by mutableStateOf(LazyListState())
+    var start by mutableStateOf(site())
+    var sort by mutableStateOf("")
+    var next by mutableStateOf<String?>(site())
+    var error by mutableStateOf("")
+    var version by mutableIntStateOf(0)
+    var tries by mutableIntStateOf(0)
+
+    fun reset(url: String, order: String = "") {
+        version++
+        start = url
+        sort = order
+        rows.clear()
+        seen.clear()
+        ids.clear()
+        scroll = LazyListState()
+        error = ""
+        next = withSort(url, order)
+    }
+
+    suspend fun advance(url: String, expected: Int) {
+        if (next != url || version != expected) return
+        try {
+            val page = Rule34Video.list(url)
+            if (version != expected || next != url) return
+            seen.add(url)
+            val added = page.videos.filter { ids.add(it.id) }
+            rows.addAll(added)
+            next = page.next?.takeUnless { it in seen || added.isEmpty() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (expected == version) error = sourceMessage(e)
+        }
+    }
+}
+
+@Composable
+fun SourceBar(v: Library) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Pill("Rule34Video", v.online) { v.chooseSource(true) }
+        Pill("My videos", !v.online) { v.chooseSource(false) }
+        Spacer(Modifier.weight(1f))
+        Tool(icons.Download, "Downloads") { v.go("Downloads") }
+    }
+}
+
+@Composable
+fun NativeFeed(v: Library, search: Boolean) {
+    val feed = if (search) v.searchFeed else v.homeFeed
+    val focus = LocalFocusManager.current
+    val state = feed.scroll
+    val version = feed.version
+    val showResults = !search || feed.start != site()
+    fun submit() {
+        if (v.onlineQuery.isBlank()) return
+        focus.clearFocus()
+        feed.reset(liveSearch(v.onlineQuery))
+    }
+    Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+        if (search) {
+            val request = remember { FocusRequester() }
+            OutlinedTextField(
+                v.onlineQuery,
+                { v.onlineQuery = it.take(200) },
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .focusRequester(request),
+                placeholder = { Label("Search Rule34Video", 15, Muted) },
+                singleLine = true,
+                shape = Shape12,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submit() }),
+                trailingIcon = { Tool(icons.Search, "Submit search", Tint) { submit() } },
+            )
+            LaunchedEffect(Unit) { if (!showResults) request.requestFocus() }
+        }
+        if (!showResults) return@Column
+        val sorts =
+            listOf((if (search) "Relevant" else "Newest") to "") +
+                (if (search) listOf("Newest" to "post_date") else emptyList()) +
+                listOf(
+                    "Most viewed" to "video_viewed",
+                    "Top rated" to "rating",
+                    "Longest" to "duration",
+                    "Random" to "pseudo_rand",
+                )
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = state,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        ) {
+            item("sorts") {
+                Strip {
+                    Tool(icons.Refresh, "Refresh videos") { feed.reset(feed.start, feed.sort) }
+                    sorts.forEach { (title, order) ->
+                        Pill(title, feed.sort == order) { feed.reset(feed.start, order) }
+                    }
+                }
+            }
+            items(feed.rows, key = { it.id }) { raw ->
+                val c = v.card(raw)
+                if (c.terms.none { it in v.ids("Muted") }) CardVideo(c)
+            }
+            item("status") {
+                when {
+                    feed.error.isNotEmpty() -> {
+                        Label(feed.error, 15, Muted, mod = Modifier.padding(vertical = 12.dp))
+                        Primary("Retry") {
+                            feed.error = ""
+                            feed.tries++
+                        }
+                    }
+                    feed.next != null ->
+                        Box(
+                            Modifier.fillMaxWidth().padding(26.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                Modifier.size(28.dp),
+                                color = Red,
+                                strokeWidth = 3.dp,
+                            )
+                        }
+                    feed.rows.isEmpty() -> Label("No videos found. Try another search.", 15, Muted)
+                    else -> Label("End of results", 14, Muted)
+                }
+            }
+        }
+        // Only one in-flight request per cursor. Leaving the screen cancels it.
+        val upcoming = feed.next
+        val count = feed.rows.size
+        val closeToEnd by
+            remember(state, count) {
+                derivedStateOf {
+                    count == 0 ||
+                        (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= count - 2
+                }
+            }
+        if (upcoming != null && feed.error.isEmpty() && closeToEnd)
+            LaunchedEffect(version, upcoming, feed.tries) { feed.advance(upcoming, version) }
+    }
+}
+
+@Composable
+fun SiteAction(c: Clip, download: Boolean, save: (Variant) -> Unit) {
+    val v = LocalLibrary.current
+    var attempt by remember { mutableIntStateOf(0) }
+    var info by remember {
+        mutableStateOf(if (download && v.current?.id == c.id) v.playingInfo else null)
+    }
+    var failure by remember { mutableStateOf("") }
+    var chosen by remember { mutableIntStateOf(0) }
+    LaunchedEffect(c.id, attempt) {
+        try {
+            val detail =
+                info
+                    ?: if (v.signedIn) {
+                        val doc = v.member.page(c.uri)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            Rule34Video.parseVideo(c.uri, doc.outerHtml())
+                        }
+                    } else Rule34Video.resolve(c.uri)
+            if (download)
+                chosen = detail.downloads.indexOfFirst { it.height == v.quality }.coerceAtLeast(0)
+            info = detail
+            if (!download) {
+                val best =
+                    detail.streams.firstOrNull { it.height == v.quality }
+                        ?: detail.streams.firstOrNull()
+                        ?: throw SiteError("This video has no supported stream.")
+                v.begin(
+                    c.copy(
+                        tags = c.tags.ifEmpty { detail.tags },
+                        title =
+                            if (c.title == "Rule34Video") detail.title.ifBlank { c.title }
+                            else c.title,
+                    ),
+                    v.requestedPosition,
+                    detail,
+                    best,
+                )
+            } else if (detail.downloads.isEmpty())
+                throw SiteError(
+                    "Only a streaming playlist is available. No direct video file was found."
+                )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SignedOut) {
+            if (v.signedIn) v.clearSession()
+            failure = "Sign in to view this video."
+        } catch (e: Exception) {
+            failure = sourceMessage(e)
+        }
+    }
+    val options = info?.downloads.orEmpty()
+    when {
+        failure.isNotEmpty() -> {
+            Label(failure, 15, Muted)
+            Primary("Retry") {
+                failure = ""
+                info = null
+                attempt++
+            }
+        }
+        download && options.isNotEmpty() -> {
+            options.forEachIndexed { i, option ->
+                Entry(
+                    option.label,
+                    if (i == chosen) icons.RadioButtonChecked else icons.RadioButtonUnchecked,
+                    if (option.downloadOnly) "Site download" else "Direct video file",
+                ) {
+                    chosen = i
+                }
+            }
+            Preference("Wi-Fi only")
+            Label("Save only videos you have permission to keep.", 14, Muted)
+            Primary("Download") { save(options[chosen]) }
+        }
+        else ->
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp), color = Red)
+    }
+}

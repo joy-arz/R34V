@@ -1,0 +1,375 @@
+package dev.r34v.app
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.jsoup.nodes.Document
+
+internal class MemberLoad(val v: Library, val page: Page, val scope: CoroutineScope) {
+    val client = v.member
+    val pages = mutableStateListOf<MemberPage>()
+    var loading by mutableStateOf(false)
+    var sending by mutableStateOf(false)
+    var error by mutableStateOf("")
+    var next by mutableStateOf<String?>(null)
+    private val seen = mutableSetOf<String>()
+    private var first = ""
+    private var pending: Job? = null
+    private val ctx: android.content.Context = v.getApplication()
+
+    fun refresh(start: String = first) {
+        pending?.cancel()
+        first = start
+        pages.clear()
+        seen.clear()
+        loading = false
+        next = start
+        advance()
+    }
+
+    private fun expire() {
+        if (v.member === client && v.signedIn) {
+            v.clearSession()
+            ctx.note("Your session ended. Sign in again.")
+        } else error = "Sign in to view this page."
+    }
+
+    fun advance() {
+        val url = next ?: return
+        if (url in seen || loading) return
+        loading = true
+        error = ""
+        pending =
+            scope.launch {
+                try {
+                    val part =
+                        withContext(Dispatchers.IO) {
+                            if (page.screen == "My playlists")
+                                MemberPage(Document(url), client.playlists())
+                            else if (
+                                page.screen == "Tagging leaderboard" ||
+                                    (page.screen == "Tag dictionary" &&
+                                        url.startsWith(site("tag_wiki.php?")))
+                            )
+                                client.directory(url, page.screen)
+                            else parseMemberPage(client.page(url), page.screen)
+                        }
+                    seen += url
+                    val ids = pages.flatMap { it.clips }.map { it.id }.toSet()
+                    val authors = pages.flatMap { it.links }.map { it.url }.toSet()
+                    val comments = pages.flatMap { it.comments }.map { it.id }.toSet()
+                    val fresh =
+                        part.copy(
+                            links = part.links.filterNot { it.url in authors },
+                            comments = part.comments.filterNot { it.id in comments },
+                            clips = part.clips.filterNot { it.id in ids },
+                        )
+                    pages += fresh
+                    next =
+                        part.next?.takeUnless {
+                            it in seen ||
+                                (fresh.links.isEmpty() &&
+                                    fresh.clips.isEmpty() &&
+                                    fresh.comments.isEmpty() &&
+                                    fresh.paragraphs.isEmpty())
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SignedOut) {
+                    expire()
+                } catch (e: Exception) {
+                    error = sourceMessage(e)
+                } finally {
+                    if (isActive) loading = false
+                }
+            }
+    }
+
+    fun send(success: String, back: Boolean = false, action: suspend MemberClient.() -> Unit) {
+        if (sending) return
+        if (!v.signedIn) {
+            v.go("Sign in")
+            return
+        }
+        sending = true
+        scope.launch {
+            try {
+                client.action()
+                ctx.note(success)
+                if (back && v.stack.size > 1) v.stack.removeAt(v.stack.lastIndex) else refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SignedOut) {
+                expire()
+            } catch (e: Exception) {
+                ctx.note(
+                    if (e is SiteError) sourceMessage(e)
+                    else "Couldn’t confirm the change. Refresh before trying again."
+                )
+            } finally {
+                sending = false
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MemberScreen(page: Page) {
+    val v = LocalLibrary.current
+    if (v.restoring) {
+        CircularProgressIndicator(color = Red)
+        return
+    }
+    val screen = page.screen
+    when {
+        screen == "Account" || screen in accessForms && v.signedIn -> {
+            Account()
+            return
+        }
+        screen in accessForms -> {
+            Access(screen)
+            return
+        }
+        (screen in privateRoutes || page.key.startsWith(site("my/"))) && !v.signedIn -> {
+            MemberColumn { SignInGate() }
+            return
+        }
+        screen == "Compare tags" -> {
+            CompareTags()
+            return
+        }
+    }
+    val scope = rememberCoroutineScope()
+    val data = remember { MemberLoad(v, page, scope) }
+    val list = rememberLazyListState()
+    val url = page.key.ifBlank { site((privateScreens[screen] ?: directories[screen]).orEmpty()) }
+    LaunchedEffect(url) { data.refresh(url) }
+    val first = data.pages.firstOrNull()
+    val bottom by remember {
+        derivedStateOf {
+            (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >=
+                list.layoutInfo.totalItemsCount - 3
+        }
+    }
+    if (bottom && data.next != null && !data.loading && data.error.isBlank())
+        LaunchedEffect(data.next) { data.advance() }
+
+    Column(Modifier.widthIn(max = 680.dp).fillMaxSize().imePadding()) {
+        if (data.sending) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = list,
+            contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp),
+        ) {
+            if (screen == "Community") item { CommunitySearch(data) }
+            if (screen == "Tagging leaderboard")
+                item {
+                    var current by remember { mutableStateOf("week") }
+                    Strip {
+                        for ((code, label) in
+                            mapOf(
+                                "week" to "This week",
+                                "month" to "This month",
+                                "all" to "All time",
+                            )) {
+                            Pill(label, current == code) {
+                                current = code
+                                data.refresh(site("review/leaderboard/?period=$code"))
+                            }
+                        }
+                    }
+                }
+            if (screen == "My playlists") item { NewPlaylist(data) }
+            if (first != null) {
+                val doc = first.document
+                item {
+                    when (screen) {
+                        "Member",
+                        "My profile" -> Profile(data, doc)
+                        "Account saves" -> AccountSaves(data, doc)
+                        "Comments" -> CommentHeader(data, doc)
+                        "Report video" -> Report(data, doc)
+                        "Edit profile" -> ProfileEditor(data, doc)
+                        "Conversation" ->
+                            Label(
+                                doc.caption(
+                                        ".ma-chat__who h1,.ma-chat__name,.ma-hero h1,.ma-card__h"
+                                    )
+                                    .ifBlank { "Messages" },
+                                18,
+                                bold = true,
+                            )
+                        "Top contributors" ->
+                            Label("Members featured for their tagging contributions", 15, Muted)
+                        "Member playlists",
+                        "Member videos",
+                        "Member favorites" -> Label(doc.caption(".ma-hero__id h1"), 17, bold = true)
+                        "Online playlist" ->
+                            Label(
+                                doc.caption(".ma-hero__id h1,.ma-card__h h1,.main-container h1"),
+                                18,
+                                bold = true,
+                            )
+                    }
+                }
+                for (part in data.pages) {
+                    items(part.links, key = { "url-" + it.url }) { row ->
+                        if (row.screen == "Anonymous") {
+                            Label(row.title, 16, bold = true, mod = Modifier.padding(top = 10.dp))
+                            Label(row.detail, 14, Muted, mod = Modifier.padding(bottom = 10.dp))
+                        } else
+                            Entry(
+                                row.title,
+                                when (row.screen) {
+                                    "Member" -> icons.Person
+                                    "Conversation" -> icons.MailOutline
+                                    "Online playlist" -> icons.LibraryMusic
+                                    else -> icons.Tag
+                                },
+                                row.detail,
+                            ) {
+                                if (row.screen == "Browse") v.openLive(row.url)
+                                else v.go(row.screen, row.url)
+                            }
+                    }
+                    items(part.comments, key = { "comment-" + it.id }) { comment ->
+                        CommentItem(data, comment, part.document)
+                    }
+                    items(part.paragraphs) {
+                        Label(it, 16, mod = Modifier.padding(vertical = 8.dp))
+                    }
+                    items(
+                        part.clips.filter { c -> c.terms.none { it in v.ids("Muted") } },
+                        key = { "clip-" + it.id },
+                    ) { clip ->
+                        CardVideo(v.card(clip), true)
+                        if (
+                            url.startsWith(site("my/")) &&
+                                screen in
+                                    setOf("Online playlist", "Favorites", "Watch later online")
+                        )
+                            RemoveSave(data, clip)
+                    }
+                }
+                if (screen == "Conversation") item { MessageComposer(data, doc) }
+                if (
+                    !data.loading &&
+                        data.error.isBlank() &&
+                        data.pages.all {
+                            it.links.isEmpty() &&
+                                it.clips.isEmpty() &&
+                                it.paragraphs.isEmpty() &&
+                                it.comments.isEmpty()
+                        } &&
+                        screen !in
+                            setOf(
+                                "Report video",
+                                "Account saves",
+                                "Edit profile",
+                                "Member",
+                                "My profile",
+                                "Conversation",
+                            )
+                ) {
+                    item {
+                        Label(
+                            when (screen) {
+                                "Comments" -> "No visible comments."
+                                "My playlists" -> "You haven’t created a playlist yet."
+                                "Community" -> "No members found."
+                                else -> "No visible entries. This list may be private or empty."
+                            },
+                            15,
+                            Muted,
+                            mod = Modifier.padding(vertical = 16.dp),
+                        )
+                    }
+                }
+            }
+            if (data.loading)
+                item {
+                    Box(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = Red)
+                    }
+                }
+            if (data.error.isNotBlank())
+                item {
+                    Label(data.error, 15, Tint, mod = Modifier.padding(vertical = 14.dp))
+                    Pill("Try again", image = icons.Refresh) { data.advance() }
+                }
+        }
+    }
+}
+
+@Composable
+private fun CommunitySearch(data: MemberLoad) {
+    var query by remember { mutableStateOf("") }
+    var order by remember { mutableStateOf("All") }
+    Column {
+        MemberField("Member name", query) { query = it }
+        Strip {
+            Pill("Search", order == "Search", icons.Search) {
+                if (query.trim().length >= 2) {
+                    order = "Search"
+                    data.refresh(
+                        site("members/")
+                            .toHttpUrl()
+                            .newBuilder()
+                            .addQueryParameter("q", query.trim())
+                            .build()
+                            .toString()
+                    )
+                } else
+                    data.v
+                        .getApplication<android.app.Application>()
+                        .note("Enter at least two characters")
+            }
+            for ((title, sort) in
+                listOf(
+                    "All" to "",
+                    "Most followed" to "&sort=subscribers",
+                    "Newest" to "&sort=newest",
+                )) {
+                Pill(title, order == title) {
+                    order = title
+                    query = ""
+                    data.refresh(site("members/?view=all" + sort))
+                }
+            }
+        }
+        Entry("Tagging leaderboard", icons.Leaderboard) { data.v.go("Tagging leaderboard") }
+        Section("Members", "Top contributors") { data.v.go("Top contributors") }
+    }
+}
+
+@Composable
+private fun CompareTags() {
+    val v = LocalLibrary.current
+    var left by remember { mutableStateOf("") }
+    var right by remember { mutableStateOf("") }
+    MemberColumn {
+        Label("Search each tag separately or look for videos matching both.", 15, Muted)
+        MemberField("First tag", left) { left = it }
+        MemberField("Second tag", right) { right = it }
+        fun search(term: String) {
+            if (term.isNotBlank()) v.openLive(liveSearch(term))
+        }
+        Primary("Search both tags", left.isNotBlank() && right.isNotBlank()) {
+            if (left.isNotBlank() && right.isNotBlank()) search(left.trim() + " " + right.trim())
+        }
+        listOf(left, right)
+            .filter { it.isNotBlank() }
+            .forEach { Entry(it, icons.Tag) { search(it) } }
+    }
+}

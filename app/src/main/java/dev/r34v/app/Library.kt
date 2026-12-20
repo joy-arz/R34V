@@ -1,0 +1,467 @@
+package dev.r34v.app
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.*
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.util.UUID
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Clip(
+    val id: String,
+    val title: String,
+    val author: String,
+    val uri: String,
+    val tags: List<String>,
+    val art: Int = -1,
+    val seconds: Int = 0,
+    val thumbnail: String = "",
+    val metadata: String = "",
+) {
+    val site
+        get() = linkType(uri) == LinkType.Site
+
+    val sample
+        get() = art >= 0
+
+    val remote
+        get() = !sample && linkType(uri) == LinkType.Media
+
+    fun source(q: Int) = if (sample) "asset:///reel_${art}_$q.mp4" else uri
+
+    val terms
+        get() = listOf(title, author) + tags
+}
+
+val samples =
+    listOf(
+            "Neon Courier • Night Shift|Mira Koi|Cyberpunk|Animation",
+            "Beneath the Scarlet Moon|Rin Atelier|Fantasy|Animation",
+            "When the Sky Falls|Aoi Films|Night|Music",
+            "Unit 07 • First Flight|Hoshi Works|Mecha|3D",
+            "Last Train to Shibuya|Mira Koi|Night|Music",
+            "Guardian of the Grove|Rin Atelier|Fantasy|Loop",
+            "Coastal Overdrive|Drift Club|Racing|3D",
+            "The Floating Citadel|Aoi Films|Fantasy|Animation",
+            "Orbit • Signal Lost|Hoshi Works|Space|Loop",
+        )
+        .mapIndexed { i, v ->
+            val parts = v.split('|')
+            Clip("demo$i", parts[0], parts[1], "", parts.drop(2), i, 16)
+        }
+
+internal fun JSONArray.strings() = List(length()) { getString(it) }
+
+internal fun Context.prefs() = getSharedPreferences("library", Context.MODE_PRIVATE)
+
+data class Page(val screen: String, val key: String = "")
+
+class Library(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.prefs()
+    private val raw = JSONArray(prefs.getString("clips", "[]") ?: "[]")
+    private val sessionStore = EncryptedSession(app)
+    internal var member by mutableStateOf(MemberClient(store = sessionStore))
+    internal var restoring by mutableStateOf(true)
+    internal var signedIn by mutableStateOf(false)
+
+    internal fun clearSession() {
+        val previous = member
+        signedIn = false
+        previous.forget()
+        member = MemberClient(store = sessionStore)
+        if (current?.site == true) stopPlayback()
+        selected = null
+        tab("Home")
+        go("Account")
+        viewModelScope.launch {
+            try {
+                previous.logout()
+            } catch (_: java.io.IOException) {}
+        }
+    }
+
+    internal fun openSite(url: String) {
+        val destination = routeOf(url)
+        if (destination != null) go(destination.screen, destination.key) else openLive(url)
+    }
+
+    val homeFeed = SiteFeed()
+    val searchFeed = SiteFeed()
+    val images by lazy { covers(app) }
+    var online by mutableStateOf(prefs.getBoolean("sourceOnline", true))
+        private set
+
+    var onlineQuery by mutableStateOf("")
+    var stream by mutableStateOf<Variant?>(null)
+    var playingInfo by mutableStateOf<VideoInfo?>(null)
+    var selected: Clip? by mutableStateOf(null)
+    var requestedPosition: Long? = null
+
+    fun chooseSource(native: Boolean) {
+        online = native
+        prefs.edit().putBoolean("sourceOnline", native).apply()
+    }
+
+    fun find(key: String): Clip? =
+        userClips.firstOrNull { it.id == key }
+            ?: samples.firstOrNull { it.id == key }
+            ?: current?.takeIf { it.id == key }
+            ?: selected?.takeIf { it.id == key }
+            ?: homeFeed.rows.firstOrNull { it.id == key }
+            ?: searchFeed.rows.firstOrNull { it.id == key }
+
+    fun keep(clip: Clip) {
+        if (clip.site && userClips.none { it.id == clip.id }) {
+            userClips.add(0, clip.copy(thumbnail = ""))
+            persist()
+        }
+    }
+
+    fun card(clip: Clip): Clip =
+        userClips
+            .firstOrNull { it.site && siteId(it.uri) == clip.id }
+            ?.let {
+                it.copy(
+                    thumbnail = clip.thumbnail,
+                    seconds = clip.seconds,
+                    metadata = clip.metadata,
+                )
+            } ?: clip
+
+    val userClips = mutableStateListOf<Clip>()
+    val settings = mutableStateMapOf<String, Boolean>()
+    val lists = mutableStateMapOf<String, List<String>>()
+    val positions = mutableStateMapOf<String, Long>()
+    val marks = mutableStateMapOf<String, Long>()
+    val stack = mutableStateListOf(Page("Home"))
+    var accepted by mutableStateOf(prefs.getBoolean("accepted", false))
+    var hidden by mutableStateOf(false)
+    var privateSession by mutableStateOf(false)
+    var shared by mutableStateOf("")
+    var dialog by mutableStateOf<Page?>(null)
+    var query by mutableStateOf("")
+    var includes by mutableStateOf(setOf<String>())
+    var excludes by mutableStateOf(setOf<String>())
+    var sort by mutableStateOf("For you")
+    var randomOrder by mutableStateOf(emptyList<String>())
+    var current by mutableStateOf<Clip?>(null)
+        private set
+
+    fun stopPlayback() {
+        current = null
+        showPlayer = false
+        stream = null
+        playingInfo = null
+        fullscreen = false
+    }
+
+    var showPlayer by mutableStateOf(false)
+    var fullscreen by mutableStateOf(false)
+    var playbackRequest by mutableIntStateOf(0)
+    var seekTo by mutableLongStateOf(0)
+    var speed by mutableFloatStateOf(prefs.getFloat("speed", 1f))
+    var quality by mutableIntStateOf(prefs.getInt("quality", 720))
+    var quota by mutableIntStateOf(prefs.getInt("quota", 3))
+    val page
+        get() = stack.last()
+
+    val all
+        get() = userClips.toList() + if (enabled("Sample reels")) samples else emptyList()
+
+    val catalog
+        get() = all.filter { c -> c.terms.none { it in ids("Muted") } }
+
+    val tags
+        get() = catalog.flatMap { it.tags }.distinct().sorted()
+
+    init {
+        viewModelScope.launch {
+            val currentClient = member
+            val restored =
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    currentClient.restore()
+                }
+            if (member === currentClient) signedIn = restored
+            restoring = false
+        }
+        for (i in 0 until raw.length()) {
+            val x = raw.getJSONObject(i)
+            userClips.add(
+                Clip(
+                    x.getString("id"),
+                    x.getString("name"),
+                    x.getString("author"),
+                    x.getString("url"),
+                    x.getJSONArray("tags").strings(),
+                    seconds = x.optInt("seconds"),
+                )
+            )
+        }
+        prefs.all.forEach { (key, value) ->
+            when {
+                key.startsWith("setting:") -> settings[key.drop(8)] = value as Boolean
+                key.startsWith("list:") -> lists[key.drop(5)] = JSONArray(value as String).strings()
+                key.startsWith("pos:") -> positions[key.drop(4)] = value as Long
+                key.startsWith("mark:") -> marks[key.drop(5)] = value as Long
+            }
+        }
+    }
+
+    fun enabled(key: String) =
+        settings[key]
+            ?: (key in
+                setOf(
+                    "Sample reels",
+                    "Wi-Fi only",
+                    "Pause on low battery",
+                    "Resume playback",
+                    "Secure screen",
+                    "Hide on background",
+                    "Blur artwork",
+                ))
+
+    fun set(key: String, value: Boolean) {
+        settings[key] = value
+        prefs.edit().putBoolean("setting:$key", value).apply()
+    }
+
+    fun accept(samples: Boolean, browse: Boolean = false) {
+        chooseSource(browse)
+        set("Sample reels", samples)
+        if (samples || browse) set("Blur artwork", false)
+        accepted = true
+        prefs.edit().putBoolean("accepted", true).apply()
+    }
+
+    fun go(name: String, value: String = "") {
+        dialog = null
+        if (page != Page(name, value)) stack.add(Page(name, value))
+    }
+
+    fun tab(name: String) {
+        stack.clear()
+        stack.add(Page(name))
+        dialog = null
+    }
+
+    fun ids(key: String) = lists[key].orEmpty()
+
+    fun clips(key: String) = ids(key).mapNotNull { id -> catalog.firstOrNull { it.id == id } }
+
+    fun save(key: String, values: List<String>) {
+        if (
+            key in listOf("Favourites", "History", "Queue", "Watch later", "Bookmarks") ||
+                key.startsWith("playlist:")
+        )
+            values
+                .filter { it.startsWith("r34v-") && it !in ids(key) }
+                .forEach { id -> find(id)?.let { keep(it) } }
+        lists[key] = values.distinct()
+        prefs.edit().putString("list:$key", JSONArray(lists[key]).toString()).apply()
+    }
+
+    fun toggle(key: String, id: String) =
+        save(key, if (id in ids(key)) ids(key) - id else listOf(id) + ids(key))
+
+    fun playlist(name: String, id: String?) {
+        val k = "playlist:$name"
+        save(k, listOfNotNull(id) + ids(k))
+    }
+
+    fun removeList(key: String) {
+        lists.remove(key)
+        prefs.edit().remove("list:$key").apply()
+    }
+
+    fun add(title: String, uri: String, labels: String, duration: Int = 0): Clip {
+        val author =
+            when (linkType(uri)) {
+                LinkType.Site -> "Rule34Video"
+                LinkType.Media -> Uri.parse(uri).host.orEmpty()
+                else -> "On this device"
+            }
+        val c =
+            Clip(
+                UUID.randomUUID().toString(),
+                title.ifBlank { author },
+                author,
+                uri,
+                labels.split(',').map(String::trim).filter(String::isNotBlank).distinct(),
+                seconds = duration,
+            )
+        userClips.add(0, c)
+        persist()
+        return c
+    }
+
+    fun edit(c: Clip, title: String, tags: String) {
+        val index = userClips.indexOf(c)
+        if (index < 0) return
+        val updated =
+            c.copy(
+                title = title.trim(),
+                tags = tags.split(',').map(String::trim).filter(String::isNotBlank).distinct(),
+            )
+        userClips[index] = updated
+        if (current == c) current = updated
+        persist()
+    }
+
+    private fun persist() {
+        val array = JSONArray()
+        userClips.forEach { c ->
+            array.put(
+                JSONObject()
+                    .put("id", c.id)
+                    .put("name", c.title)
+                    .put("author", c.author)
+                    .put("url", c.uri)
+                    .put("tags", JSONArray(c.tags))
+                    .put("seconds", c.seconds)
+            )
+        }
+        prefs.edit().putString("clips", array.toString()).apply()
+    }
+
+    fun forget(c: Clip) {
+        lists.toMap().forEach { (key, items) -> if (c.id in items) save(key, items - c.id) }
+        positions.remove(c.id)
+        marks.remove(c.id)
+        prefs.edit().remove("pos:" + c.id).remove("mark:" + c.id).apply()
+        userClips.remove(c)
+        persist()
+    }
+
+    fun openLive(url: String) {
+        when {
+            watchPage(url) ->
+                play(
+                    userClips.firstOrNull { it.uri == url }
+                        ?: Clip(siteId(url)!!, "Rule34Video", "Rule34Video", url, emptyList())
+                )
+            routeOf(url) != null -> openSite(url)
+            catalogUrl(url) -> {
+                chooseSource(true)
+                homeFeed.reset(url)
+                tab("Home")
+            }
+            else -> dialog = Page("Website", url)
+        }
+    }
+
+    fun play(c: Clip, at: Long? = null) {
+        if (c.site) {
+            val db = Downloads.get(getApplication())
+            if (db.transfers.value[c.id]?.phase != Phase.Ready || !db.file(c.id).exists()) {
+                if (!watchPage(c.uri)) {
+                    openLive(c.uri)
+                    return
+                }
+                requestedPosition = at
+                selected = c
+                dialog = Page("Opening video", c.id)
+                return
+            }
+        }
+        begin(c, at)
+    }
+
+    fun begin(c: Clip, at: Long?, info: VideoInfo? = null, variant: Variant? = null) {
+        dialog = null
+        playingInfo = info
+        stream = variant
+        seekTo =
+            at
+                ?: if (enabled("Resume playback") && !privateSession && enabled("Watch history"))
+                    positions[c.id] ?: 0L
+                else 0L
+        playbackRequest++
+        current = c
+        showPlayer = true
+    }
+
+    fun record(c: Clip, position: Long, total: Long) {
+        if (privateSession || !enabled("Watch history") || position < 500) return
+        val resume = if (total > 0 && position >= total - 500) 0L else position
+        positions[c.id] = resume
+        prefs.edit().putLong("pos:" + c.id, resume).apply()
+        if (ids("History").firstOrNull() != c.id) save("History", listOf(c.id) + ids("History"))
+    }
+
+    fun mark(c: Clip, pos: Long) {
+        marks[c.id] = pos
+        prefs.edit().putLong("mark:" + c.id, pos).apply()
+        save("Bookmarks", listOf(c.id) + ids("Bookmarks"))
+    }
+
+    fun clearHistory() {
+        val e = prefs.edit()
+        positions.keys.forEach { e.remove("pos:$it") }
+        e.apply()
+        positions.clear()
+        save("History", emptyList())
+    }
+
+    fun hide() {
+        hidden = true
+        showPlayer = false
+        fullscreen = false
+        dialog = null
+        current = null
+        selected = null
+        stream = null
+        playingInfo = null
+        if (privateSession) {
+            onlineQuery = ""
+            homeFeed.reset(site())
+            searchFeed.reset(site())
+            images.memoryCache?.clear()
+            query = ""
+            includes = emptySet()
+            excludes = emptySet()
+            tab("Home")
+        }
+    }
+
+    fun saveSearch() {
+        val x =
+            JSONObject()
+                .put("query", query)
+                .put("include", JSONArray(includes))
+                .put("exclude", JSONArray(excludes))
+        save("Searches", listOf(x.toString()) + ids("Searches"))
+    }
+
+    fun results(): List<Clip> {
+        val found = catalog.filter { matchesQuery(it.terms, query, includes, excludes) }
+        return when (sort) {
+            "Following first" ->
+                found.sortedByDescending { it.terms.count { x -> x in ids("Following") } }
+            "Longest" -> found.sortedByDescending { it.seconds }
+            "A–Z" -> found.sortedBy { it.title.lowercase() }
+            "Random" -> {
+                val order = randomOrder.withIndex().associate { it.value to it.index }
+                found.sortedBy { order[it.id] ?: -1 }
+            }
+            "For you" ->
+                found.sortedByDescending { c ->
+                    c.terms.count { it in ids("Following") } +
+                        if (c.id in ids("Favourites")) 1 else 0
+                }
+            else -> found
+        }
+    }
+
+    fun storePreferences() {
+        prefs
+            .edit()
+            .putInt("quota", quota)
+            .putInt("quality", quality)
+            .putFloat("speed", speed)
+            .apply()
+    }
+}

@@ -1,0 +1,613 @@
+package dev.r34v.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+val Red = Color(0xFFDB434E)
+val Tint = Color(0xFFFF8089)
+val Ink = Color(0xFF101214)
+val Panel = Color(0xFF1D2124)
+val Paper = Color(0xFFF5F7F8)
+val Muted = Color(0xFFADB5BC)
+val Shape12 = RoundedCornerShape(12.dp)
+val LocalLibrary = staticCompositionLocalOf<Library> { error("Library missing") }
+val LocalTransfers = compositionLocalOf<Map<String, Transfer>> { emptyMap() }
+val icons = Icons.Rounded
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+val face =
+    FontFamily(
+        Font(
+            R.font.figtree,
+            weight = FontWeight.Medium,
+            variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+        ),
+        Font(
+            R.font.figtree,
+            weight = FontWeight.Bold,
+            variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+        ),
+    )
+
+fun clock(ms: Long): String {
+    val s = ms.coerceAtLeast(0) / 1000
+    return "${s/60}:" + (s % 60).toString().padStart(2, '0')
+}
+
+fun bytes(n: Long): String =
+    when {
+        n < 1024 -> "$n B"
+        n < MiB -> "${n/1024} KB"
+        n < 1024 * MiB -> "%.1f MB".format(n.toDouble() / MiB)
+        else -> "%.2f GB".format(n.toDouble() / MiB / 1024)
+    }
+
+fun android.content.Context.note(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+class MainActivity : ComponentActivity() {
+    private val lib by viewModels<Library>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (savedInstanceState == null && intent.action == Intent.ACTION_SEND) {
+            lib.shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.take(4000).orEmpty()
+            if (lib.shared.isNotEmpty()) lib.dialog = Page("Add link")
+        }
+        setContent {
+            val v = lib
+            val bg = if (v.enabled("OLED black")) Color.Black else Ink
+            val files by Downloads.get(this).transfers.collectAsStateWithLifecycle()
+            val secure =
+                v.enabled("Secure screen") ||
+                    v.page.screen in accessForms ||
+                    v.page.screen in privateRoutes
+            val full = v.fullscreen
+            LaunchedEffect(secure, full) {
+                if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                if (full) controller.hide(WindowInsetsCompat.Type.systemBars())
+                else controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
+            CompositionLocalProvider(
+                LocalLibrary provides v,
+                LocalTransfers provides files,
+            ) {
+                MaterialTheme(
+                    colorScheme =
+                        darkColorScheme(
+                            background = bg,
+                            surface = bg,
+                            surfaceContainerHigh = Panel,
+                            primary = Tint,
+                            onPrimary = Color.Black,
+                            onSurface = Paper,
+                            onBackground = Paper,
+                            outline = Muted,
+                        )
+                ) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .background(bg)
+                            .then(if (full) Modifier else Modifier.safeDrawingPadding())
+                            .imePadding()
+                    ) {
+                        when {
+                            !v.accepted -> Welcome { finishAndRemoveTask() }
+                            v.hidden -> Hidden()
+                            else -> Root()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (
+            !isChangingConfigurations &&
+                lib.accepted &&
+                lib.enabled("Hide on background") &&
+                !picking
+        )
+            lib.hide()
+    }
+
+    var picking = false
+}
+
+@Composable
+fun Label(
+    s: String,
+    size: Int = 16,
+    color: Color = Paper,
+    bold: Boolean = false,
+    mod: Modifier = Modifier,
+    lines: Int = Int.MAX_VALUE,
+) {
+    Text(
+        s,
+        mod,
+        color,
+        fontSize = size.sp,
+        fontFamily = face,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
+        lineHeight = (size * 1.28).sp,
+        maxLines = lines,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+fun Tool(image: ImageVector, label: String, color: Color = Paper, action: () -> Unit) {
+    IconButton(onClick = action) {
+        Icon(image, label, tint = color, modifier = Modifier.size(23.dp))
+    }
+}
+
+@Composable
+fun Pill(text: String, active: Boolean = false, image: ImageVector? = null, action: () -> Unit) {
+    Box(
+        Modifier.heightIn(min = 48.dp).clickable(onClick = action),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.clip(Shape12)
+                .background(if (active) Red else Panel)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (image != null)
+                Icon(image, null, Modifier.size(18.dp), tint = if (active) Color.Black else Paper)
+            Label(text, 14, if (active) Color.Black else Paper, true)
+        }
+    }
+}
+
+@Composable
+fun Primary(text: String, active: Boolean = true, action: () -> Unit) {
+    Button(
+        action,
+        Modifier.fillMaxWidth().heightIn(min = 50.dp),
+        shape = Shape12,
+        colors = ButtonDefaults.buttonColors(containerColor = if (active) Red else Panel),
+    ) {
+        Label(text, 16, if (active) Color.Black else Paper, true)
+    }
+}
+
+@Composable
+fun Section(title: String, link: String = "", onClick: () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(title, 20, bold = true, mod = Modifier.weight(1f))
+        if (link.isNotEmpty()) TextButton(onClick = onClick) { Label(link, 14, Tint, true) }
+    }
+}
+
+@Composable
+fun Entry(
+    title: String,
+    icon: ImageVector,
+    detail: String = "",
+    value: String = "",
+    action: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(onClick = action)
+            .padding(vertical = 9.dp)
+            .heightIn(min = 40.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(38.dp).background(Panel, Shape12), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(21.dp), tint = Paper)
+        }
+        Column(Modifier.weight(1f)) {
+            Label(title, 16, bold = true)
+            if (detail.isNotBlank()) Label(detail, 14, Muted)
+        }
+        if (value.isNotBlank()) Label(value, 14, Muted)
+        Icon(icons.ChevronRight, null, Modifier.size(19.dp), tint = Muted)
+    }
+}
+
+@Composable
+fun SwitchRow(title: String, checked: Boolean, detail: String = "", toggle: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { toggle(!checked) }.padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Label(title, 16, bold = true)
+            if (detail.isNotEmpty()) Label(detail, 14, Muted)
+        }
+        Switch(
+            checked,
+            toggle,
+            colors = SwitchDefaults.colors(checkedTrackColor = Red, checkedThumbColor = Color.Black),
+        )
+    }
+}
+
+@Composable
+fun Preference(key: String, detail: String = "") {
+    val v = LocalLibrary.current
+    SwitchRow(key, v.enabled(key), detail) { v.set(key, it) }
+}
+
+@Composable
+fun Brand() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.mark), null, Modifier.size(39.dp))
+        Label("R34", 26, bold = true)
+        Label("V", 26, Red, true)
+    }
+}
+
+@Composable
+fun Cover(c: Clip, mod: Modifier = Modifier, avatar: Boolean = false, progress: Float = 0f) {
+    val v = LocalLibrary.current
+    val hide = v.enabled("Blur artwork")
+    val ctx = LocalContext.current
+    val ready = LocalTransfers.current[c.id]?.phase == Phase.Ready
+    val frame by
+        produceState<ImageBitmap?>(null, c.id, hide, ready) {
+            value = null
+            if (!hide && (c.sample || (!c.site || ready) && !avatar && (ready || !c.remote))) {
+                value =
+                    withContext(Dispatchers.IO) {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            if (c.sample) {
+                                ctx.assets.openFd(c.source(360).removePrefix("asset:///")).use { file ->
+                                    retriever.setDataSource(file.fileDescriptor, file.startOffset, file.length)
+                                }
+                            } else if (ready) retriever.setDataSource(Downloads.get(ctx).file(c.id).path)
+                            else retriever.setDataSource(ctx, Uri.parse(c.uri))
+                            if (android.os.Build.VERSION.SDK_INT >= 27)
+                                retriever
+                                    .getScaledFrameAtTime(
+                                        0,
+                                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                        640,
+                                        360,
+                                    )
+                                    ?.asImageBitmap()
+                            else retriever.frameAtTime?.asImageBitmap()
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            retriever.release()
+                        }
+                    }
+            }
+        }
+    Box(
+        mod.clip(if (avatar) CircleShape else Shape12).background(Panel),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (
+            !hide && !avatar && !ready && c.thumbnail.isNotEmpty() && siteMedia(c.thumbnail)
+        ) {
+            coil.compose.AsyncImage(
+                model = c.thumbnail,
+                imageLoader = v.images,
+                contentDescription = null,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else if (frame != null && !hide)
+            Image(frame!!, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        else
+            Icon(
+                if (hide) icons.VisibilityOff else if (c.site) icons.Language else icons.Movie,
+                null,
+                tint = Muted,
+            )
+        if (!avatar && c.seconds > 0)
+            Label(
+                clock(1000L * c.seconds),
+                12,
+                Color.White,
+                true,
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(7.dp)
+                    .background(Color.Black.copy(.82f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        if (progress > 0f && !avatar)
+            LinearProgressIndicator(
+                { progress },
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                color = Red,
+                trackColor = Color.Gray,
+            )
+    }
+}
+
+@Composable
+fun CardVideo(c: Clip, compact: Boolean = false) {
+    val v = LocalLibrary.current
+    val progress =
+        if (v.privateSession || !v.enabled("Watch history") || c.seconds == 0) 0f
+        else (v.positions[c.id] ?: 0L) / (1000f * c.seconds)
+    val detail =
+        when {
+            LocalTransfers.current[c.id]?.phase == Phase.Ready -> "Available offline"
+            watchPage(c.uri) -> c.metadata
+            c.site -> "Website bookmark"
+            c.sample -> "Sample reel"
+            c.remote -> "Direct video"
+            else -> "Local video"
+        }
+    Column(Modifier.fillMaxWidth().padding(bottom = if (compact) 12.dp else 18.dp)) {
+        if (!compact)
+            Cover(
+                c,
+                Modifier.fillMaxWidth().aspectRatio(16 / 9f).clickable { v.play(c) },
+                progress = progress,
+            )
+        Row(
+            Modifier.fillMaxWidth().padding(top = if (compact) 0.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (compact)
+                Cover(
+                    c,
+                    Modifier.fillMaxWidth(.34f).aspectRatio(16 / 9f).clickable { v.play(c) },
+                    progress = progress,
+                )
+            else Cover(c, Modifier.size(38.dp).clickable { v.go("Creator", c.author) }, true)
+            Column(
+                Modifier.weight(1f).clickable { v.play(c) }.heightIn(min = 48.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Label(c.title, if (compact) 15 else 17, bold = true, lines = 2)
+                Label(
+                    when {
+                        c.site && detail.isNotBlank() && c.author == "Rule34Video" -> detail
+                        compact || detail.isBlank() -> c.author
+                        else -> c.author + " · " + detail
+                    },
+                    13,
+                    Muted,
+                    lines = 2,
+                )
+            }
+            Tool(icons.MoreVert, "Actions for " + c.title) {
+                v.selected = c
+                v.dialog = Page("Actions", c.id)
+            }
+        }
+    }
+}
+
+@Composable
+fun Welcome(exit: () -> Unit) {
+    val v = LocalLibrary.current
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(26.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
+    ) {
+        Brand()
+        Label("Your private library", 30, bold = true)
+        Label(
+            "For adults only. Continue only if you’re at least 18 and meet the age requirement where you live.",
+            17,
+        )
+        Label(
+            "Open your videos, keep private lists and save authorised media offline. Choose Rule34Video to load public videos and covers directly in R34V. Switch to My videos for your own library.",
+            16,
+            Muted,
+        )
+        Label(
+            "Watch history starts off. The optional sample library uses nine illustrated, non-explicit reels with visible covers.",
+            15,
+            Muted,
+        )
+        Primary("I’m eligible · Browse Rule34Video") { v.accept(false, true) }
+        Primary("I’m eligible · Try sample reels", false) { v.accept(true) }
+        Primary("I’m eligible · Start empty", false) { v.accept(false) }
+        TextButton(onClick = exit) { Label("Exit", 16, Tint, true) }
+    }
+}
+
+@Composable
+fun Hidden() {
+    val v = LocalLibrary.current
+    Column(
+        Modifier.fillMaxSize().padding(36.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icons.VisibilityOff, null, Modifier.size(44.dp), tint = Muted)
+        Spacer(Modifier.height(22.dp))
+        Primary("Show library") { v.hidden = false }
+    }
+}
+
+val tabs =
+    listOf(
+        "Home" to icons.Home,
+        "Explore" to icons.Explore,
+        "Following" to icons.Subscriptions,
+        "Library" to icons.VideoLibrary,
+    )
+
+@Composable
+fun TopBar() {
+    val v = LocalLibrary.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 62.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (v.stack.size > 1)
+            Tool(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowBack, "Back") {
+                v.stack.removeAt(v.stack.lastIndex)
+            }
+        if (v.page.screen == "Home") Brand()
+        else
+            Label(
+                v.page.screen,
+                if (v.stack.size > 1) 21 else 26,
+                bold = true,
+                mod = Modifier.padding(start = 8.dp).weight(1f),
+                lines = 1,
+            )
+        if (v.page.screen == "Home") Spacer(Modifier.weight(1f))
+        if (v.stack.size == 1) {
+            Tool(
+                if (v.enabled("Blur artwork")) icons.VisibilityOff else icons.Visibility,
+                "Toggle artwork",
+            ) {
+                v.set("Blur artwork", !v.enabled("Blur artwork"))
+            }
+            if (v.page.screen != "Library") Tool(icons.Search, "Search") { v.go("Search") }
+            Tool(icons.AddCircleOutline, "Add video") { v.dialog = Page("Add") }
+        }
+        if (v.page.screen == "Library" || v.page.screen == "Downloads")
+            Tool(icons.Settings, "Settings") {
+                v.go(if (v.page.screen == "Downloads") "Storage & network" else "Settings")
+            }
+        else if (v.page.screen == "Home")
+            Tool(icons.AccountCircle, "Account", Tint) { v.go("Account") }
+    }
+}
+
+@Composable
+fun Root() {
+    val v = LocalLibrary.current
+    val ctx = LocalContext.current
+    val player = rememberPlayer()
+    BackHandler(v.showPlayer || v.stack.size > 1 || v.page.screen != "Home") {
+        when {
+            v.fullscreen -> v.fullscreen = false
+            v.showPlayer -> v.showPlayer = false
+            v.stack.size > 1 -> v.stack.removeAt(v.stack.lastIndex)
+            else -> v.tab("Home")
+        }
+    }
+    val states = remember { mutableMapOf<Page, LazyListState>() }
+    val limits = remember { mutableStateMapOf<Page, Int>() }
+    val scopes = remember { mutableMapOf<Page, Any>() }
+    if (v.showPlayer && v.current != null) Watch(v.current!!, player)
+    else
+        Column(Modifier.fillMaxSize()) {
+            TopBar()
+            val page = v.page
+            val canBrowse = page.screen in listOf("Home", "Search")
+            if (canBrowse) SourceBar(v)
+            if (page.screen in memberRoutes) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    key(page, v.member, v.signedIn) { MemberScreen(page) }
+                }
+            } else if (canBrowse && v.online) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    key(page.screen) { NativeFeed(v, page.screen == "Search") }
+                }
+            } else {
+                val scope =
+                    if (page.screen in listOf("Search", "Home"))
+                        listOf(v.query, v.includes, v.excludes, v.sort, v.randomOrder)
+                    else page
+                val state =
+                    remember(page, scope) {
+                        if (scopes[page] != scope) {
+                            scopes[page] = scope
+                            states[page] = LazyListState()
+                            limits[page] = 6
+                        }
+                        states.getValue(page)
+                    }
+                val results =
+                    when (page.screen) {
+                        "Home",
+                        "Search" -> v.results()
+                        "Explore" -> v.catalog
+                        "Following" ->
+                            v.catalog.filter { c -> c.terms.any { it in v.ids("Following") } }
+                        "Creator",
+                        "Tag" -> v.catalog.filter { page.key in it.terms }
+                        else -> emptyList()
+                    }
+                val limit = limits[page] ?: 6
+                LaunchedEffect(state, limit, results.size) {
+                    if (limit < results.size)
+                        snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                            .collect { last ->
+                                val next = growWindow(limit, last, results.size)
+                                if (next > limit) limits[page] = next
+                            }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    LazyColumn(
+                        Modifier.widthIn(max = 720.dp).fillMaxSize(),
+                        state = state,
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 22.dp),
+                    ) {
+                        content(page, v, Downloads.get(ctx), results.take(limit), results.size)
+                    }
+                }
+            }
+            v.current?.let { Mini(it, player) }
+            Row(Modifier.fillMaxWidth().background(Color(0xFF15191B)).padding(vertical = 6.dp)) {
+                tabs.forEach { (title, icon) ->
+                    val on =
+                        if (v.page.screen in listOf("Downloads", "Storage & network"))
+                            title == "Library"
+                        else v.stack.first().screen == title
+                    Column(
+                        Modifier.weight(1f).clickable { v.tab(title) }.padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(icon, null, tint = if (on) Red else Muted)
+                        Label(title, 12, if (on) Tint else Muted, on)
+                    }
+                }
+            }
+        }
+    v.dialog?.let { key(it) { Dialogs(it) } }
+}
