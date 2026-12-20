@@ -16,7 +16,14 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.dnsoverhttps.DnsOverHttps
 
-internal const val AGENT = "R34V/0.5.0 (Android)"
+internal const val AGENT = "R34V/" + BuildConfig.VERSION_NAME + " (Android)"
+
+internal suspend fun resetSiteConnections(client: MemberClient) =
+    withContext(Dispatchers.IO) {
+        client.resetConnections()
+        Rule34Video.resetConnections()
+        streamClient.connectionPool.evictAll()
+    }
 
 internal object SiteNetwork : Dns {
     @Volatile var secureDns = false
@@ -112,12 +119,21 @@ internal fun Connections() {
             if (!running) {
                 SiteNetwork.secureDns = enabled
                 v.set("Encrypted DNS", enabled)
-                v.member.resetConnections()
-                Rule34Video.resetConnections()
-                streamClient.connectionPool.evictAll()
-                v.homeFeed.reset(v.homeFeed.start, v.homeFeed.sort)
-                v.searchFeed.reset(v.searchFeed.start, v.searchFeed.sort)
+                running = true
                 lines.clear()
+                scope.launch {
+                    try {
+                        resetSiteConnections(v.member)
+                        v.homeFeed.reset(v.homeFeed.start, v.homeFeed.sort)
+                        v.searchFeed.reset(v.searchFeed.start, v.searchFeed.sort)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lines += "DNS" to connectionError(e)
+                    } finally {
+                        running = false
+                    }
+                }
             }
         }
         Primary(if (running) "Checking…" else "Test connection", !running) {

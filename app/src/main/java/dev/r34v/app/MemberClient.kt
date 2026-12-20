@@ -235,7 +235,7 @@ internal class MemberClient(
         if (!firstParty(address)) unsupported()
         return Request.Builder()
             .url(address)
-            .header("User-Agent", "R34V/0.5.0 (Android)")
+            .header("User-Agent", AGENT)
             .header("Accept", if (json) "application/json" else "text/html,application/xhtml+xml")
             .header("Cache-Control", "no-store")
             .apply { if (json) header("X-Requested-With", "XMLHttpRequest") }
@@ -532,7 +532,7 @@ internal class MemberClient(
 
     suspend fun logout() {
         active = false
-        http.dispatcher.cancelAll()
+        withContext(Dispatchers.IO) { http.dispatcher.cancelAll() }
         try {
             execute(request(site("logout/")).build())
         } finally {

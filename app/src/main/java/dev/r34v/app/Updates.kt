@@ -97,7 +97,7 @@ internal suspend fun fetchUpdate(ctx: Context, release: AppRelease): File =
     withContext(Dispatchers.IO) {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         val file = File(dir, "R34V-" + release.version + ".apk")
-        val part = File.createTempFile("update", ".part", dir)
+        val part = File.createTempFile("update", ".apk", dir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             updateClient.newCall(gitRequest(release.url)).execute().use { response ->
@@ -164,6 +164,12 @@ internal fun Updates() {
     val ctx = LocalContext.current
     val v = LocalLibrary.current
     val scope = rememberCoroutineScope()
+    val permission =
+        androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+        ) {
+            (ctx as? MainActivity)?.picking = false
+        }
     var info by remember { mutableStateOf<AppRelease?>(null) }
     var apk by remember { mutableStateOf<File?>(null) }
     var message by remember { mutableStateOf("") }
@@ -236,7 +242,8 @@ internal fun Updates() {
                     runCatching {
                             if (!ctx.packageManager.canRequestPackageInstalls()) {
                                 ctx.note("Allow installation, then return and tap Install update.")
-                                ctx.startActivity(
+                                (ctx as? MainActivity)?.picking = true
+                                permission.launch(
                                     Intent(
                                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                         Uri.parse("package:" + ctx.packageName),
@@ -259,7 +266,10 @@ internal fun Updates() {
                                 )
                             }
                         }
-                        .onFailure { ctx.note("Android couldn’t start the installer.") }
+                        .onFailure {
+                            (ctx as? MainActivity)?.picking = false
+                            ctx.note("Android couldn’t start the installer.")
+                        }
                 }
         }
     }

@@ -81,7 +81,7 @@ internal object Diagnostics {
         running = false
         session?.cancel()
         session = null
-        client.dispatcher.cancelAll()
+        scope.launch(Dispatchers.IO) { client.dispatcher.cancelAll() }
         drain()
         status = "Off"
     }

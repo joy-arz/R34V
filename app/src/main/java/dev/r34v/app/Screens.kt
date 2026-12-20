@@ -437,7 +437,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 Preference("Sample reels", "Illustrated slideshows stored in the app")
                 Section("About R34V")
                 Label(
-                    "Independent Android client · 0.5.0\nFigtree by the Figtree Project Authors, SIL OFL 1.1. Public videos use the native Rule34Video source.",
+                    "Independent Android client · ${BuildConfig.VERSION_NAME}\nFigtree by the Figtree Project Authors, SIL OFL 1.1. Public videos use the native Rule34Video source.",
                     14,
                     Muted,
                 )

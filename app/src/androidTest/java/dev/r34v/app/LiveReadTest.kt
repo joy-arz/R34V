@@ -33,6 +33,20 @@ class LiveReadTest {
     }
 
     @Test
+    fun resetAfterLiveConnectionsOnMainThread() {
+        assumeLive()
+        runBlocking {
+            val client = MemberClient()
+            client.page(site("login/"))
+            Rule34Video.list(site())
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                resetSiteConnections(client)
+            }
+            assertNotNull(client.page(site("login/")).actionForm("login"))
+        }
+    }
+
+    @Test
     fun githubStableRelease() {
         assumeLive()
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext

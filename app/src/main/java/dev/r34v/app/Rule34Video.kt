@@ -97,7 +97,7 @@ object Rule34Video {
                     Request.Builder()
                         .url(url)
                         .header("Accept", "text/html,application/xhtml+xml")
-                        .header("User-Agent", "R34V/0.5.0 (Android)")
+                        .header("User-Agent", AGENT)
                         .build()
                 )
             task.invokeOnCancellation { call.cancel() }
