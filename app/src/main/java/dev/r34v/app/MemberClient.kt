@@ -181,8 +181,13 @@ internal class MemberClient(
         private set
 
     private suspend fun execute(request: Request, limit: Long = 4 * MiB): ByteArray =
+        if (request.method == "GET")
+            readWithRecovery(reads, request) { client, req -> sendOnce(client, req, limit) }
+        else sendOnce(http, request, limit)
+
+    private suspend fun sendOnce(client: OkHttpClient, request: Request, limit: Long): ByteArray =
         suspendCancellableCoroutine { cont ->
-            val call = (if (request.method == "GET") reads else http).newCall(request)
+            val call = client.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
                 object : Callback {
@@ -216,7 +221,7 @@ internal class MemberClient(
                                                 else -> "Rule34Video returned HTTP " + r.code + "."
                                             }
                                         )
-                                    val src = r.body?.source() ?: unsupported()
+                                    val src = r.body.source()
                                     if (src.request(limit + 1))
                                         throw SiteError("The response was too large.")
                                     src.readByteArray()
@@ -235,7 +240,6 @@ internal class MemberClient(
         if (!firstParty(address)) unsupported()
         return Request.Builder()
             .url(address)
-            .header("User-Agent", AGENT)
             .header("Accept", if (json) "application/json" else "text/html,application/xhtml+xml")
             .header("Cache-Control", "no-store")
             .apply { if (json) header("X-Requested-With", "XMLHttpRequest") }

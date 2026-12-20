@@ -54,6 +54,7 @@ class SiteFeed {
             seen.add(url)
             val added = page.videos.filter { ids.add(it.id) }
             rows.addAll(added)
+            v.refreshCovers(added)
             next = page.next?.takeUnless { it in seen || added.isEmpty() }
         } catch (e: CancellationException) {
             throw e
@@ -227,7 +228,7 @@ fun NativeFeed(v: Library, search: Boolean) {
 }
 
 @Composable
-fun SiteAction(c: Clip, download: Boolean, save: (Variant) -> Unit) {
+fun SiteAction(c: Clip, download: Boolean, save: (Variant, String) -> Unit) {
     val v = LocalLibrary.current
     var attempt by remember { mutableIntStateOf(0) }
     var info by remember {
@@ -259,6 +260,7 @@ fun SiteAction(c: Clip, download: Boolean, save: (Variant) -> Unit) {
                 v.begin(
                     c.copy(
                         tags = c.tags.ifEmpty { detail.tags },
+                        thumbnail = c.thumbnail.ifBlank { detail.thumbnail },
                         title =
                             if (c.title == "Rule34Video") detail.title.ifBlank { c.title }
                             else c.title,
@@ -302,7 +304,9 @@ fun SiteAction(c: Clip, download: Boolean, save: (Variant) -> Unit) {
             }
             Preference("Wi-Fi only")
             Label("Save only videos you have permission to keep.", 14, Muted)
-            Primary("Download") { save(options[chosen]) }
+            Primary("Download") {
+                save(options[chosen], c.thumbnail.ifBlank { info?.thumbnail.orEmpty() })
+            }
         }
         else ->
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp), color = Red)

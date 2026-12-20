@@ -53,6 +53,33 @@ class LiveReadTest {
         runBlocking { assertTrue(checkRelease(ctx).size > 0) }
     }
 
+    @Test
+    fun nativeConnectionReportAndPosters() {
+        assumeLive()
+        SiteNetwork.init(InstrumentationRegistry.getInstrumentation().targetContext)
+        runBlocking {
+            val probe = ConnectionProbe()
+            val result = Rule34Video.probe(probe)
+            val poster = result.videos.first { trustedPoster(it.thumbnail) }.thumbnail
+            val head = okhttp3.Request.Builder().url(poster).head().build()
+            streamClient.newCall(head).execute().use { response ->
+                assertTrue(response.isSuccessful)
+                assertEquals("image", response.body.contentType()?.type)
+            }
+            val client = MemberClient(SiteNetwork.builder(probe))
+            assertNotNull(client.page(site("login/")).actionForm("login"))
+            val lines = probe.take()
+            assertTrue(lines.contains("FEED HTTP 200"))
+            assertTrue(lines.contains("ACCESS HTTP 200"))
+            assertTrue(lines.contains("stage=DONE"))
+            assertTrue(lines.contains("TLSv"))
+            assertFalse(lines.contains(SITE_HOST))
+            assertFalse(lines.contains("/login"))
+            assertFalse(lines.contains("https://"))
+            assertTrue(probe.take().isEmpty())
+        }
+    }
+
     private fun assumeLive() =
         assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")
 }

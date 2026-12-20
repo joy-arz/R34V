@@ -96,6 +96,20 @@ fun siteMedia(url: String): Boolean =
         }
         .getOrDefault(false)
 
+internal fun trustedPoster(url: String): Boolean {
+    if (url.isBlank() || url.length > 4096 || !siteMedia(url)) return false
+    val path = URI(url).path.orEmpty().lowercase()
+    return path.isNotBlank() &&
+        path != "/" &&
+        !videoFile(url) &&
+        !path.endsWith(".m3u8") &&
+        path.substringAfterLast('/').substringBefore('.') !in
+            setOf("blank", "placeholder", "spacer", "transparent", "loading")
+}
+
+internal fun storedPoster(url: String): String =
+    if (trustedPoster(url) && URI(url).rawQuery == null) url.substringBefore('#') else ""
+
 fun videoFile(url: String) =
     runCatching {
             linkType(url) != LinkType.Invalid &&

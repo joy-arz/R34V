@@ -105,6 +105,13 @@ class Downloads private constructor(val app: Context) {
     fun file(key: String, partial: Boolean = false) =
         File(directory, key + if (partial) ".part" else ".video")
 
+    fun cover(key: String) = File(directory, key + ".cover")
+
+    @Synchronized
+    fun attachCover(key: String, id: String, temp: File) {
+        if (mutable.value[key]?.work == id) temp.renameTo(cover(key))
+    }
+
     fun local(key: String): Uri? {
         val x = mutable.value[key]?.takeIf { it.phase == Phase.Ready } ?: return null
         if (x.destination.isNotEmpty()) return Uri.parse(x.destination)
@@ -189,6 +196,7 @@ class Downloads private constructor(val app: Context) {
         store.edit().remove(key).apply()
         file(key, true).delete()
         file(key).delete()
+        cover(key).delete()
     }
 
     @Synchronized
@@ -277,21 +285,19 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         withContext(Dispatchers.IO) {
             try {
                 val x = db.active(key, task) ?: return@withContext Result.success()
-                SiteNetwork.secureDns = ctx.prefs().getBoolean("setting:Encrypted DNS", false)
+                SiteNetwork.init(ctx)
                 var source =
                     if (x.downloadUrl.isNotEmpty()) x.downloadUrl
                     else if (key.startsWith("demo") && x.quality != 0) {
                         val art = key.removePrefix("demo").toInt()
                         samples[art].source(x.quality)
                     } else {
-                        val clips = org.json.JSONArray(ctx.prefs().getString("clips", "[]")!!)
-                        (0 until clips.length())
-                            .map(clips::getJSONObject)
-                            .firstOrNull { it.getString("id") == key }
-                            ?.getString("url") ?: throw Limit("Source removed")
+                        savedClip()?.optString("url")?.takeIf { it.isNotBlank() }
+                            ?: throw Limit("Source removed")
                     }
                 checkNetwork(source)
                 if (watchPage(source)) source = resolveAgain(x)
+                if (key.startsWith("r34v-") && !db.cover(key).exists()) saveCover()
                 try {
                     setForeground(foreground())
                 } catch (_: IllegalStateException) {
@@ -356,6 +362,40 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 if (retry) Result.retry() else Result.failure()
             }
         }
+
+    private fun savedClip(): org.json.JSONObject? {
+        val clips =
+            try {
+                org.json.JSONArray(ctx.prefs().getString("clips", null) ?: return null)
+            } catch (_: org.json.JSONException) {
+                return null
+            }
+        return (0 until clips.length()).asSequence().mapNotNull(clips::optJSONObject).firstOrNull {
+            it.optString("id") == key
+        }
+    }
+
+    private fun saveCover() {
+        // Optional and bounded. A missing poster must never block the video transfer.
+        var temp: File? = null
+        try {
+            val poster = savedClip()?.optString("poster") ?: return
+            if (!trustedPoster(poster)) return
+            val call = streamClient.newCall(Request.Builder().url(poster).build())
+            call.timeout().timeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            call.execute().use { res ->
+                if (!res.isSuccessful || res.body.contentType()?.type != "image") return
+                val input = res.body.source()
+                if (input.request(2 * MiB + 1)) return
+                val output = File.createTempFile("cover", ".part", db.cover(key).parentFile)
+                temp = output
+                output.writeBytes(input.readByteArray())
+                db.attachCover(key, task, output)
+            }
+        } catch (_: IOException) {} finally {
+            temp?.delete()
+        }
+    }
 
     private fun checkNetwork(source: String) {
         if (
@@ -428,7 +468,7 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                         throw Limit("File changed. Remove this transfer and start again.")
                     offset
                 } else 0L
-            val body = res.body ?: throw IOException()
+            val body = res.body
             copy(
                 body.byteStream(),
                 if (start > 0) x.size else body.contentLength(),

@@ -11,6 +11,7 @@ import java.io.*
 import java.net.*
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -26,57 +27,126 @@ internal suspend fun resetSiteConnections(client: MemberClient) =
     }
 
 internal object SiteNetwork : Dns {
-    @Volatile var secureDns = false
-    private val resolver by lazy {
-        DnsOverHttps.Builder()
-            .client(OkHttpClient.Builder().callTimeout(9, TimeUnit.SECONDS).build())
-            .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
-            .bootstrapDnsHosts(InetAddress.getByName("1.1.1.1"), InetAddress.getByName("1.0.0.1"))
-            .build()
+    @Volatile var mode = Resolver.DEVICE
+    @Volatile private var connectivity: android.net.ConnectivityManager? = null
+
+    fun init(context: android.content.Context) {
+        val app = context.applicationContext
+        connectivity = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val prefs = app.prefs()
+        mode =
+            if (!prefs.getBoolean("setting:Encrypted DNS", false)) Resolver.DEVICE
+            else if (prefs.getString("dnsProvider", "") == "GOOGLE") Resolver.GOOGLE
+            else Resolver.CLOUDFLARE
     }
+
+    fun transport() = transport(connectivity)
+
+    private fun resolver(url: String) =
+        DnsOverHttps.Builder()
+            .client(
+                OkHttpClient.Builder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .callTimeout(7, TimeUnit.SECONDS)
+                    .build()
+            )
+            .url(url.toHttpUrl())
+            .build()
+
+    private val cloudflare by lazy { resolver("https://cloudflare-dns.com/dns-query") }
+    private val google by lazy { resolver("https://dns.google/dns-query") }
 
     override fun lookup(hostname: String): List<InetAddress> {
-        val dns = if (secureDns && siteMedia("https://$hostname/")) resolver else Dns.SYSTEM
-        return dns.lookup(hostname).sortedBy { it !is Inet4Address }
+        val dns =
+            when (if (siteMedia("https://$hostname/")) mode else Resolver.DEVICE) {
+                Resolver.DEVICE -> Dns.SYSTEM
+                Resolver.GOOGLE -> google
+                Resolver.CLOUDFLARE -> cloudflare
+            }
+        // Preserve resolver order, including synthesized IPv6 routes on mobile networks.
+        return dns.lookup(hostname)
     }
 
-    fun builder() =
+    fun builder(probe: ConnectionProbe? = null) =
         OkHttpClient.Builder()
             .dns(this)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .addInterceptor { chain ->
-                val request = chain.request().newBuilder().header("User-Agent", AGENT).build()
-                val event =
-                    when (request.url.pathSegments.firstOrNull()) {
-                        "login",
-                        "signup",
-                        "reset-password",
-                        "resend-confirmation" -> Event.ACCESS
-                        "my",
-                        "edit-profile" -> Event.ACCOUNT
-                        "",
-                        "search",
-                        "latest-updates",
-                        "for-you" -> Event.FEED
-                        "members",
-                        "review" -> Event.COMMUNITY
-                        else -> Event.NETWORK
-                    }
-                try {
-                    chain.proceed(request).also { Diagnostics.record(event, http = it.code) }
-                } catch (e: IOException) {
-                    if (!chain.call().isCanceled()) Diagnostics.record(event, e)
-                    throw e
-                }
-            }
+            .fastFallback(true)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .eventListenerFactory { NetworkReport(probe) }
+}
+
+internal fun readRecovery(request: Request, failure: IOException): RetryMode? {
+    if (
+        request.method != "GET" ||
+            request.url.encodedPath.startsWith("/logout") ||
+            !firstParty(request.url)
+    )
+        return null
+    if (
+        failure is SiteError ||
+            failure is SignedOut ||
+            failure is SSLPeerUnverifiedException ||
+            generateSequence<Throwable>(failure) { it.cause }
+                .take(8)
+                .any { it is java.security.cert.CertificateException }
+    )
+        return null
+    return when (failureCode(failure)) {
+        "protocol",
+        "tls-protocol",
+        "handshake" -> RetryMode.HTTP1
+        "dns",
+        "reset",
+        "refused",
+        "aborted",
+        "socket",
+        "connect",
+        "timeout",
+        "no-route",
+        "broken-pipe",
+        "unexpected-eof",
+        "network-unreachable",
+        "address-unavailable" -> RetryMode.FRESH
+        else -> null
+    }
+}
+
+// A single fresh connection for a failed read. Never resubmit a form or retry a site denial.
+internal suspend fun <T> readWithRecovery(
+    client: OkHttpClient,
+    request: Request,
+    run: suspend (OkHttpClient, Request) -> T,
+): T {
+    try {
+        return run(client, request)
+    } catch (failure: IOException) {
+        val mode = readRecovery(request, failure) ?: throw failure
+        currentCoroutineContext().ensureActive()
+        delay(400)
+        val fresh =
+            client
+                .newBuilder()
+                .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+                .callTimeout(15, TimeUnit.SECONDS)
+                .apply { if (mode == RetryMode.HTTP1) protocols(listOf(Protocol.HTTP_1_1)) }
+                .build()
+        return run(fresh, request.newBuilder().tag(RetryMode::class.java, mode).build())
+    }
 }
 
 internal fun connectionError(e: Throwable): String {
     val causes = generateSequence(e) { it.cause }.take(6).toList()
     return when {
         e is SiteError -> e.message.orEmpty()
+        failureCode(e) == "reset" ->
+            "The connection was reset. Run the connection test to see where it stopped."
+        failureCode(e) in setOf("no-route", "network-unreachable", "address-unavailable") ->
+            "No usable network route to Rule34Video. Run the connection test."
+        failureCode(e) == "refused" -> "The connection to Rule34Video was refused."
+        failureCode(e) == "permission" ->
+            "Network access was denied. Check the app’s mobile data permissions."
         e is SignedOut -> "The site requires sign-in. Sign in again."
         causes.any { it is UnknownHostException } ->
             "DNS lookup failed for Rule34Video. Check Private DNS or try the encrypted DNS option."
@@ -111,38 +181,61 @@ internal fun Connections() {
             15,
             Muted,
         )
-        SwitchRow(
-            "Encrypted DNS",
-            v.enabled("Encrypted DNS"),
-            "Use Cloudflare to resolve site and media hosts instead of the device resolver. Site access rules still apply.",
-        ) { enabled ->
-            if (!running) {
-                SiteNetwork.secureDns = enabled
-                v.set("Encrypted DNS", enabled)
-                running = true
-                lines.clear()
-                scope.launch {
-                    try {
-                        resetSiteConnections(v.member)
-                        v.homeFeed.reset(v.homeFeed.start, v.homeFeed.sort)
-                        v.searchFeed.reset(v.searchFeed.start, v.searchFeed.sort)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        lines += "DNS" to connectionError(e)
-                    } finally {
-                        running = false
-                    }
+        var dns by remember { mutableStateOf(SiteNetwork.mode) }
+        var provider by remember {
+            mutableStateOf(
+                if (ctx.prefs().getString("dnsProvider", "") == "GOOGLE") Resolver.GOOGLE
+                else Resolver.CLOUDFLARE
+            )
+        }
+        fun switch(target: Resolver) {
+            if (running || target == dns) return
+            dns = target
+            if (target != Resolver.DEVICE) {
+                provider = target
+                ctx.prefs().edit().putString("dnsProvider", target.name).apply()
+            }
+            v.set("Encrypted DNS", target != Resolver.DEVICE)
+            SiteNetwork.mode = target
+            running = true
+            lines.clear()
+            scope.launch {
+                try {
+                    resetSiteConnections(v.member)
+                    v.homeFeed.reset(v.homeFeed.start, v.homeFeed.sort)
+                    v.searchFeed.reset(v.searchFeed.start, v.searchFeed.sort)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lines += "DNS" to connectionError(e)
+                } finally {
+                    running = false
                 }
             }
         }
+        SwitchRow(
+            "Encrypted DNS",
+            dns != Resolver.DEVICE,
+            "Use the selected provider for site and media lookups. The default is your device resolver.",
+        ) { on ->
+            switch(if (on) provider else Resolver.DEVICE)
+        }
+        if (dns != Resolver.DEVICE)
+            Strip {
+                Pill("Cloudflare", provider == Resolver.CLOUDFLARE) { switch(Resolver.CLOUDFLARE) }
+                Pill("Google", provider == Resolver.GOOGLE) { switch(Resolver.GOOGLE) }
+            }
         Primary(if (running) "Checking…" else "Test connection", !running) {
             if (!running) {
                 running = true
                 lines.clear()
                 scope.launch {
                     try {
-                        val probe = MemberClient()
+                        val trace = ConnectionProbe()
+                        val probe = MemberClient(SiteNetwork.builder(trace))
+                        lines +=
+                            "Network" to
+                                (SiteNetwork.transport().name + " · " + SiteNetwork.mode.name)
                         suspend fun step(name: String, task: suspend () -> String) {
                             val outcome =
                                 try {
@@ -152,14 +245,24 @@ internal fun Connections() {
                                 } catch (e: Exception) {
                                     connectionError(e)
                                 }
-                            lines += name to outcome
+                            lines +=
+                                name to
+                                    listOf(outcome, trace.take())
+                                        .filter { it.isNotEmpty() }
+                                        .joinToString("\n")
                         }
                         step("DNS") {
-                            SiteNetwork.lookup(SITE_HOST)
-                            "Resolved"
+                            try {
+                                val answers = SiteNetwork.lookup(SITE_HOST)
+                                Diagnostics.record(Event.LOOKUP)
+                                "Resolved · " + addressFamily(answers).name
+                            } catch (e: IOException) {
+                                Diagnostics.record(Event.LOOKUP, e)
+                                throw e
+                            }
                         }
                         step("Home") {
-                            val count = Rule34Video.list(site()).videos.size
+                            val count = Rule34Video.probe(trace).videos.size
                             "$count videos found"
                         }
                         step("Sign in") {
@@ -178,6 +281,8 @@ internal fun Connections() {
             Label(label, 16, bold = true)
             Label(result, 15, Muted)
         }
+        if (!running && lines.isNotEmpty() && Diagnostics.running && !v.privateSession)
+            Pill("Send pending diagnostics") { Diagnostics.sendNow() }
         if (!running && lines.isNotEmpty())
             Pill("Copy results", image = icons.ContentCopy) {
                 ctx.getSystemService(android.content.ClipboardManager::class.java)

@@ -356,7 +356,7 @@ fun Dialogs(page: Page) {
                                     }
                                     Primary("Done", action = close)
                                 }
-                                "Opening video" -> SiteAction(c, false) {}
+                                "Opening video" -> SiteAction(c, false) { _, _ -> }
                                 "Download" -> {
                                     val existing = LocalTransfers.current[key]
                                     if (existing != null) {
@@ -366,7 +366,7 @@ fun Dialogs(page: Page) {
                                             v.go("Downloads")
                                         }
                                     } else if (c.site) {
-                                        SiteAction(c, true) { choice ->
+                                        SiteAction(c, true) { choice, cover ->
                                             if (
                                                 android.os.Build.VERSION.SDK_INT >= 33 &&
                                                     ctx.checkSelfPermission(
@@ -379,7 +379,7 @@ fun Dialogs(page: Page) {
                                                 notify.launch(
                                                     android.Manifest.permission.POST_NOTIFICATIONS
                                                 )
-                                            v.keep(c)
+                                            v.keep(c.copy(thumbnail = cover))
                                             db.start(c, choice.height, choice.url, v.signedIn)
                                             v.showPlayer = false
                                             v.go("Downloads")

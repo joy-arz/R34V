@@ -33,15 +33,25 @@ The client reads website markup and server-provided forms. Site changes, account
 
 ## Connection and updates
 
-Use Settings → Connection → Test connection to check DNS, the homepage and sign-in form without sending login credentials. Encrypted DNS is optional. When enabled, site and media host lookups go to Cloudflare. Site restrictions still apply.
+Use Settings → Connection → Test connection to check DNS, the homepage and sign-in form without sending login credentials. Encrypted DNS is optional. Choose Cloudflare or Google to enable encrypted lookups for the site and its media hosts. The default uses Android’s resolver. Site restrictions still apply.
 
 Settings → Updates reads the latest stable release from joy-arz/R34V on GitHub. Daily checks are optional. Installation needs user approval. The app checks the APK size, SHA-256 digest, package, version and signing certificate before opening the Android installer. Install the signed release to receive future production updates.
+
+### Mobile data
+
+R34V uses native OkHttp networking. The client negotiates HTTP/2 or HTTP/1.1, follows the configured resolver’s address order and can try both address families without waiting for the first route to time out. A failed site read can get one additional attempt with a fresh connection. Selected protocol failures use HTTP/1.1 on that attempt. Form submissions stay single-attempt.
+
+If only mobile data fails, run the connection test once on mobile data and once on Wi-Fi. Each result identifies the transport, stage and failure type. For example, `stage=TLS` with `reset` means the socket was reset during the secure handshake. The report cannot identify which party reset it. A successful sign-in test checks the public form only.
+
+### Video artwork
+
+Site listings use the poster selected by the website, including its lazy-loaded images. Saved items retain eligible poster links. Opening a video can fill in a missing poster from its video page. New site downloads try to keep a small copy of the poster in private storage. The app can still display a local frame when no poster is available. Blur artwork applies to these images as well.
 
 ## Temporary diagnostics
 
 Reporting is off by default. The repository owner can connect in Settings → Diagnostics using a short-lived fine-grained GitHub token limited to Issues read and write for the private joy-arz/R34V-diagnostics repository. Never put a token in the source, an issue or a message. The token stays in memory. The app checks that the destination is private before each batch.
 
-A session sends Android and app versions, event categories, HTTP status codes and error classes. It excludes free-form logs, content, search terms, identifiers, cookies and passwords. Sending pauses during private sessions. Disconnect to clear pending events. Sessions expire after 30 minutes or on process exit. Uploaded reports remain in private issues until the owner deletes them.
+A session sends app and Android versions, request categories and methods, network type, DNS mode, IP family, protocol, connection stage, elapsed time, retries, HTTP status codes and error classes. It never sends IP addresses or network names. It excludes free-form logs, content, search terms, identifiers, cookies and passwords. Sending pauses during private sessions. Reports are batched about once a minute. Choose Send now in Diagnostics to request an earlier upload. Disconnect to clear pending events. Sessions expire after 30 minutes or on process exit. Uploaded reports remain in private issues until the owner deletes them.
 
 ## Tests
 

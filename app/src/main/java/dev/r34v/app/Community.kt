@@ -72,6 +72,7 @@ internal class MemberLoad(val v: Library, val page: Page, val scope: CoroutineSc
                             comments = part.comments.filterNot { it.id in comments },
                             clips = part.clips.filterNot { it.id in ids },
                         )
+                    v.refreshCovers(fresh.clips)
                     pages += fresh
                     next =
                         part.next?.takeUnless {

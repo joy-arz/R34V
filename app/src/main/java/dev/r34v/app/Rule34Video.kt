@@ -23,7 +23,12 @@ data class Variant(
     val downloadOnly: Boolean = false,
 )
 
-data class VideoInfo(val variants: List<Variant>, val tags: List<String>, val title: String) {
+data class VideoInfo(
+    val variants: List<Variant>,
+    val tags: List<String>,
+    val title: String,
+    val thumbnail: String = "",
+) {
     val streams
         get() = variants.filterNot { it.downloadOnly }
 
@@ -90,16 +95,16 @@ object Rule34Video {
     internal fun resetConnections() = pages.connectionPool.evictAll()
 
     // Every request is bound to a foreground selection or scroll. No page cache on disk.
-    private suspend fun page(url: String): Pair<String, String> =
+    private suspend fun page(url: String, client: OkHttpClient): Pair<String, String> {
+        val request =
+            Request.Builder().url(url).header("Accept", "text/html,application/xhtml+xml").build()
+        return readWithRecovery(client, request, ::fetch)
+    }
+
+    private suspend fun fetch(client: OkHttpClient, request: Request): Pair<String, String> =
         suspendCancellableCoroutine { task ->
-            val call =
-                pages.newCall(
-                    Request.Builder()
-                        .url(url)
-                        .header("Accept", "text/html,application/xhtml+xml")
-                        .header("User-Agent", AGENT)
-                        .build()
-                )
+            val url = request.url.toString()
+            val call = client.newCall(request)
             task.invokeOnCancellation { call.cancel() }
             call.enqueue(
                 object : Callback {
@@ -127,9 +132,7 @@ object Rule34Video {
                                         )
                                     if (!r.isSuccessful)
                                         throw SiteError("Rule34Video returned HTTP " + r.code + ".")
-                                    val input =
-                                        r.body?.source()
-                                            ?: throw SiteError("The site returned an empty page.")
+                                    val input = r.body.source()
                                     if (input.request(4 * MiB + 1))
                                         throw SiteError("The page was too large to display.")
                                     url to
@@ -146,17 +149,33 @@ object Rule34Video {
             )
         }
 
-    private suspend fun document(start: String, watch: Boolean): Pair<String, String> {
+    private suspend fun document(
+        start: String,
+        watch: Boolean,
+        client: OkHttpClient = pages,
+    ): Pair<String, String> {
         var current = start
         repeat(4) {
             if (!(if (watch) watchPage(current) else catalogUrl(current)))
                 throw SiteError("Unsupported page or sign-in required.")
-            val result = page(current)
+            val result = page(current, client)
             if (result.second.isNotEmpty()) return result
             current = result.first
         }
         throw SiteError("Too many redirects.")
     }
+
+    internal suspend fun probe(trace: ConnectionProbe): Listing =
+        withContext(Dispatchers.IO) {
+            val client =
+                pages
+                    .newBuilder()
+                    .eventListenerFactory { NetworkReport(trace) }
+                    .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+                    .build()
+            val (address, body) = document(site(), false, client)
+            parseListing(address, body)
+        }
 
     suspend fun list(url: String): Listing =
         withContext(Dispatchers.IO) {
@@ -170,6 +189,38 @@ object Rule34Video {
             parseVideo(address, body)
         }
 
+    private fun cardPoster(image: org.jsoup.nodes.Element?): String {
+        if (image == null) return ""
+        return listOf(
+                "data-rd-src",
+                "data-rd-jpg",
+                "data-src",
+                "data-thumb_url",
+                "data-original",
+                "data-webp",
+                "src",
+            )
+            .asSequence()
+            .filter { image.attr(it).isNotBlank() }
+            .map(image::absUrl)
+            .firstOrNull(::trustedPoster)
+            .orEmpty()
+    }
+
+    internal fun watchPoster(doc: org.jsoup.nodes.Document): String {
+        for ((selector, attr) in
+            listOf(
+                "meta[property=og:image]" to "content",
+                "video[poster]" to "poster",
+                "meta[name=twitter:image]" to "content",
+                "link[rel=image_src]" to "href",
+            )) {
+            val url = doc.selectFirst(selector)?.absUrl(attr).orEmpty()
+            if (trustedPoster(url)) return url
+        }
+        return ""
+    }
+
     internal fun parseCards(doc: org.jsoup.nodes.Document): Map<String, Clip> {
         val clips = linkedMapOf<String, Clip>()
         for (link in doc.select("a[href]")) {
@@ -179,7 +230,10 @@ object Rule34Video {
                 link.closest(
                     ".item,.video-item,.item-video,.videoBox,.thumb,.thumb-video,.video-card,.ma-v,article"
                 ) ?: link
-            val img = link.selectFirst("img") ?: card.selectFirst("img")
+            val img =
+                link.selectFirst("img.thumb,img[data-rd-src],img[data-rd-jpg]")
+                    ?: link.selectFirst("img")
+                    ?: card.selectFirst("img.thumb,img[data-rd-src],img[data-rd-jpg],img")
             val title =
                 sequenceOf(
                         link.attr("title"),
@@ -191,18 +245,7 @@ object Rule34Video {
                     .firstOrNull { it.isNotBlank() }
                     ?.trim()
                     ?.take(240) ?: continue
-            val thumb =
-                listOf(
-                        "data-rd-jpg",
-                        "data-src",
-                        "data-thumb_url",
-                        "data-original",
-                        "data-webp",
-                        "src",
-                    )
-                    .mapNotNull { img?.absUrl(it) }
-                    .firstOrNull { it.isNotBlank() && siteMedia(it) }
-                    .orEmpty()
+            val thumb = cardPoster(img)
             val author =
                 card
                     .selectFirst(
@@ -382,6 +425,11 @@ object Rule34Video {
                     Triple(it.downloadOnly, it.height, if (it.height == 0) it.url else "")
                 }
                 .sortedByDescending { it.height }
-        return VideoInfo(choices, tags, doc.selectFirst("h1")?.text().orEmpty().take(240))
+        return VideoInfo(
+            choices,
+            tags,
+            doc.selectFirst("h1")?.text().orEmpty().take(240),
+            watchPoster(doc),
+        )
     }
 }

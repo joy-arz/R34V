@@ -289,10 +289,24 @@ fun Cover(c: Clip, mod: Modifier = Modifier, avatar: Boolean = false, progress: 
     val hide = v.enabled("Blur artwork")
     val ctx = LocalContext.current
     val ready = LocalTransfers.current[c.id]?.phase == Phase.Ready
+    val remoteCover = c.thumbnail.takeIf { c.site && trustedPoster(it) }
+    val offlineCover =
+        remember(c.id, ready, hide, avatar) {
+            if (c.site && ready && !hide && !avatar)
+                Downloads.get(ctx).cover(c.id).takeIf { it.isFile }
+            else null
+        }
+    val poster = offlineCover ?: remoteCover
+    var posterError by remember(c.id, poster) { mutableStateOf(false) }
+    val usePoster = !hide && !avatar && poster != null && !posterError
     val frame by
-        produceState<ImageBitmap?>(null, c.id, hide, ready) {
+        produceState<ImageBitmap?>(null, c.id, hide, ready, usePoster) {
             value = null
-            if (!hide && (c.sample || (!c.site || ready) && !avatar && (ready || !c.remote))) {
+            if (
+                !hide &&
+                    !usePoster &&
+                    (c.sample || (!c.site || ready) && !avatar && (ready || !c.remote))
+            ) {
                 value =
                     withContext(Dispatchers.IO) {
                         val retriever = android.media.MediaMetadataRetriever()
@@ -331,9 +345,10 @@ fun Cover(c: Clip, mod: Modifier = Modifier, avatar: Boolean = false, progress: 
         mod.clip(if (avatar) CircleShape else Shape12).background(Panel),
         contentAlignment = Alignment.Center,
     ) {
-        if (!hide && !avatar && !ready && c.thumbnail.isNotEmpty() && siteMedia(c.thumbnail)) {
+        if (usePoster) {
             coil.compose.AsyncImage(
-                model = c.thumbnail,
+                model = poster,
+                onError = { posterError = true },
                 imageLoader = v.images,
                 contentDescription = null,
                 modifier = Modifier.matchParentSize(),

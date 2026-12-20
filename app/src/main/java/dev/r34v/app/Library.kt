@@ -64,7 +64,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     private val prefs = app.prefs()
 
     init {
-        SiteNetwork.secureDns = prefs.getBoolean("setting:Encrypted DNS", false)
+        SiteNetwork.init(app)
     }
 
     private val raw = JSONArray(prefs.getString("clips", "[]") ?: "[]")
@@ -128,10 +128,27 @@ class Library(app: Application) : AndroidViewModel(app) {
             ?: searchFeed.rows.firstOrNull { it.id == key }
 
     fun keep(clip: Clip) {
-        if (clip.site && userClips.none { it.id == clip.id }) {
-            userClips.add(0, clip.copy(thumbnail = ""))
+        if (!clip.site) return
+        val index = userClips.indexOfFirst { it.id == clip.id }
+        if (index < 0) {
+            userClips.add(0, clip.copy(thumbnail = storedPoster(clip.thumbnail)))
             persist()
+        } else refreshCovers(listOf(clip))
+    }
+
+    fun refreshCovers(clips: List<Clip>) {
+        if (privateSession || userClips.isEmpty()) return
+        val covers = clips.associate { it.id to storedPoster(it.thumbnail) }
+        var changed = false
+        for (i in userClips.indices) {
+            val existing = userClips[i]
+            val poster = covers[existing.id] ?: continue
+            if (existing.site && poster.isNotEmpty() && poster != existing.thumbnail) {
+                userClips[i] = existing.copy(thumbnail = poster)
+                changed = true
+            }
         }
+        if (changed) persist()
     }
 
     fun card(clip: Clip): Clip =
@@ -139,7 +156,7 @@ class Library(app: Application) : AndroidViewModel(app) {
             .firstOrNull { it.site && siteId(it.uri) == clip.id }
             ?.let {
                 it.copy(
-                    thumbnail = clip.thumbnail,
+                    thumbnail = clip.thumbnail.ifBlank { it.thumbnail },
                     seconds = clip.seconds,
                     metadata = clip.metadata,
                 )
@@ -222,6 +239,7 @@ class Library(app: Application) : AndroidViewModel(app) {
                     x.getString("url"),
                     x.getJSONArray("tags").strings(),
                     seconds = x.optInt("seconds"),
+                    thumbnail = storedPoster(x.optString("poster")),
                 )
             )
         }
@@ -346,6 +364,7 @@ class Library(app: Application) : AndroidViewModel(app) {
                     .put("url", c.uri)
                     .put("tags", JSONArray(c.tags))
                     .put("seconds", c.seconds)
+                    .put("poster", storedPoster(c.thumbnail))
             )
         }
         prefs.edit().putString("clips", array.toString()).apply()
@@ -409,6 +428,7 @@ class Library(app: Application) : AndroidViewModel(app) {
                 else 0L
         playbackRequest++
         current = c
+        if (c.site && c.thumbnail.isNotEmpty()) refreshCovers(listOf(c))
         showPlayer = true
     }
 

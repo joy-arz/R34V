@@ -8,9 +8,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import java.io.IOException
-import java.net.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -18,27 +18,16 @@ import org.json.JSONObject
 
 internal enum class Event {
     FEED,
+    ARTWORK,
     ACCESS,
     ACCOUNT,
     PLAYER,
     TRANSFER,
     NETWORK,
+    LOOKUP,
     UPDATE,
     COMMUNITY,
 }
-
-internal fun failureCode(error: Throwable) =
-    when (error) {
-        is UnknownHostException -> "dns"
-        is javax.net.ssl.SSLException -> "tls"
-        is java.io.InterruptedIOException -> "timeout"
-        is SignedOut -> "sign-in-required"
-        is ConnectException -> "connect"
-        is SocketException -> "socket"
-        is SiteError -> "site-response"
-        is IOException -> "io"
-        else -> "client"
-    }
 
 internal object Diagnostics {
     private const val api = "https://api.github.com/repos/joy-arz/R34V-diagnostics"
@@ -50,6 +39,12 @@ internal object Diagnostics {
             .build()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var session: Job? = null
+    private val flush = Channel<Unit>(Channel.CONFLATED)
+
+    fun sendNow() {
+        if (collecting()) flush.trySend(Unit)
+    }
+
     private val queue = ArrayDeque<String>()
     @Volatile private var accepting = false
     @Volatile var paused = false
@@ -58,6 +53,15 @@ internal object Diagnostics {
 
     var status by mutableStateOf("Off")
         private set
+
+    fun collecting() = accepting && !paused
+
+    @Synchronized
+    internal fun recordNetwork(line: String) {
+        if (!collecting()) return
+        if (queue.size >= 64) queue.removeFirst()
+        queue.addLast(line)
+    }
 
     @Synchronized
     fun record(event: Event, error: Throwable? = null, http: Int? = null) {
@@ -105,12 +109,13 @@ internal object Diagnostics {
                         r.code +
                         ". Check repository access and Issues permission."
                 )
-            return JSONObject(r.body!!.string())
+            return JSONObject(r.body.string())
         }
     }
 
     fun start(token: String) {
         if (running) return
+        flush.tryReceive()
         running = true
         status = "Checking private repository…"
         session =
@@ -120,16 +125,25 @@ internal object Diagnostics {
                         var number = 0
                         while (isActive) {
                             if (!paused && (number == 0 || preview().isNotEmpty())) {
-                                val repo = withContext(Dispatchers.IO) { github(token) }
+                                val repo =
+                                    try {
+                                        withContext(Dispatchers.IO) { github(token) }
+                                    } catch (e: SiteError) {
+                                        throw e
+                                    } catch (e: IOException) {
+                                        status = "GitHub unavailable · Retrying in 30 seconds"
+                                        delay(30_000)
+                                        continue
+                                    }
                                 if (
                                     !repo.optBoolean("private") ||
                                         repo.optString("full_name") != "joy-arz/R34V-diagnostics"
                                 )
                                     throw SiteError("Stopped. A private repository is required.")
                                 accepting = true
-                                if (number == 0) record(Event.NETWORK)
+
                                 val items = drain()
-                                if (items.isNotEmpty() && !paused) {
+                                if ((number == 0 || items.isNotEmpty()) && !paused) {
                                     val body =
                                         JSONObject()
                                             .put(
@@ -156,7 +170,7 @@ internal object Diagnostics {
                                     status = "Connected · Private issue #$number"
                                 }
                             }
-                            delay(60000)
+                            withTimeoutOrNull(60_000L) { flush.receive() }
                         }
                     }
                     status = "Session expired"
@@ -193,17 +207,19 @@ internal fun DiagnosticPanel() {
     MemberColumn {
         Section("Temporary diagnostics")
         Label(
-            "For the repository owner. Send Android and app versions, action categories, HTTP codes and error types to private GitHub issues in joy-arz/R34V-diagnostics. Reports remain there until deleted.",
+            "For the repository owner. Send app and Android versions, network type, DNS mode, connection stages, timing, protocols, HTTP codes and error types to private GitHub issues in joy-arz/R34V-diagnostics. Reports remain there until deleted.",
             15,
             Muted,
         )
         Label(
-            "No titles, URLs, credentials or message contents are included. Sending pauses in private mode and ends after 30 minutes or on process exit.",
+            "No IP addresses, titles, URLs, credentials or message contents are included. Sending pauses in private mode and ends after 30 minutes or on process exit.",
             14,
             Muted,
         )
         Label(Diagnostics.status, 16, bold = true)
         if (running) {
+            if (preview.isNotEmpty() && !v.privateSession)
+                Pill("Send now") { Diagnostics.sendNow() }
             Primary("Disconnect and clear queue") { Diagnostics.stop() }
             if (preview.isNotEmpty()) {
                 Section("Waiting to send")

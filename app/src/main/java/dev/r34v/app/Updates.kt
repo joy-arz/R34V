@@ -68,7 +68,7 @@ internal suspend fun checkRelease(ctx: Context): AppRelease =
             Diagnostics.record(Event.UPDATE, http = res.code)
             if (!res.isSuccessful)
                 throw SiteError("GitHub returned HTTP " + res.code + ". Try again later.")
-            val release = parseRelease(JSONObject(res.body!!.string()))
+            val release = parseRelease(JSONObject(res.body.string()))
             ctx.prefs()
                 .edit()
                 .putString("latestRelease", release.version)
@@ -103,7 +103,7 @@ internal suspend fun fetchUpdate(ctx: Context, release: AppRelease): File =
             updateClient.newCall(gitRequest(release.url)).execute().use { response ->
                 require(response.isSuccessful && response.request.url.isHttps)
                 var bytes = 0L
-                response.body!!.byteStream().use { input ->
+                response.body.byteStream().use { input ->
                     part.outputStream().use { out ->
                         val buffer = ByteArray(65536)
                         while (true) {
