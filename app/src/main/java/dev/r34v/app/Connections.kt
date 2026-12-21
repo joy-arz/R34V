@@ -138,14 +138,17 @@ internal suspend fun <T> readWithRecovery(
 
 internal fun connectionError(e: Throwable): String {
     val causes = generateSequence(e) { it.cause }.take(6).toList()
+    val code = failureCode(e)
     return when {
         e is SiteError -> e.message.orEmpty()
-        failureCode(e) == "reset" ->
+        code == "certificate" ->
+            "Couldn’t verify the site certificate. Check the phone’s date and time, DNS settings and network."
+        code == "reset" ->
             "The connection was reset. Run the connection test to see where it stopped."
-        failureCode(e) in setOf("no-route", "network-unreachable", "address-unavailable") ->
+        code in setOf("no-route", "network-unreachable", "address-unavailable") ->
             "No usable network route to Rule34Video. Run the connection test."
-        failureCode(e) == "refused" -> "The connection to Rule34Video was refused."
-        failureCode(e) == "permission" ->
+        code == "refused" -> "The connection to Rule34Video was refused."
+        code == "permission" ->
             "Network access was denied. Check the app’s mobile data permissions."
         e is SignedOut -> "The site requires sign-in. Sign in again."
         causes.any { it is UnknownHostException } ->
@@ -204,6 +207,7 @@ internal fun Connections() {
                     resetSiteConnections(v.member)
                     v.homeFeed.reset(v.homeFeed.start, v.homeFeed.sort)
                     v.searchFeed.reset(v.searchFeed.start, v.searchFeed.sort)
+                    v.resetDiscovery()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

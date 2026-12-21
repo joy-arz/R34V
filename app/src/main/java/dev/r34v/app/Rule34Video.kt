@@ -28,6 +28,7 @@ data class VideoInfo(
     val tags: List<String>,
     val title: String,
     val thumbnail: String = "",
+    val credits: VideoCredits? = null,
 ) {
     val streams
         get() = variants.filterNot { it.downloadOnly }
@@ -183,6 +184,18 @@ object Rule34Video {
             parseListing(address, body)
         }
 
+    internal suspend fun credits(url: String): VideoCredits? =
+        withContext(Dispatchers.IO) {
+            val id = siteId(url)?.removePrefix("r34v-") ?: return@withContext null
+            val endpoint = site("popup-video/$id/")
+            val (_, html) = page(endpoint, pages)
+            if (html.isBlank()) return@withContext null
+            val doc = Jsoup.parse(html, endpoint)
+            val owner = doc.selectFirst(".vp-tags [data-video-id]")?.attr("data-video-id")
+            if (!owner.isNullOrBlank() && owner != id) return@withContext null
+            parseCredits(doc)
+        }
+
     suspend fun resolve(url: String): VideoInfo =
         withContext(Dispatchers.IO) {
             val (address, body) = document(url, true)
@@ -246,13 +259,7 @@ object Rule34Video {
                     ?.trim()
                     ?.take(240) ?: continue
             val thumb = cardPoster(img)
-            val author =
-                card
-                    .selectFirst(
-                        ".author,.usernameWrap,.uploader,a[href*=/members/],a[href*=/models/]"
-                    )
-                    ?.text()
-                    .orEmpty()
+            val credits = parseCredits(card, card = true)
             val duration =
                 seconds(
                     card.selectFirst(".duration,.time,.marker-time,.var-duration,.ma-dur")?.text()
@@ -281,12 +288,13 @@ object Rule34Video {
                     Clip(
                         id,
                         title,
-                        author.ifBlank { "Rule34Video" }.take(90),
+                        credits?.artistNames.orEmpty(),
                         url,
                         emptyList(),
                         seconds = duration,
                         thumbnail = thumb,
                         metadata = stats,
+                        credits = credits,
                     )
         }
         return clips
@@ -430,6 +438,7 @@ object Rule34Video {
             tags,
             doc.selectFirst("h1")?.text().orEmpty().take(240),
             watchPoster(doc),
+            parseCredits(doc),
         )
     }
 }

@@ -8,6 +8,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,6 +23,7 @@ data class Clip(
     val seconds: Int = 0,
     val thumbnail: String = "",
     val metadata: String = "",
+    val credits: VideoCredits? = null,
 ) {
     val site
         get() = linkType(uri) == LinkType.Site
@@ -34,7 +37,10 @@ data class Clip(
     fun source(q: Int) = if (sample) "asset:///reel_${art}_${sampleQuality(q)}.mp4" else uri
 
     val terms
-        get() = listOf(title, author) + tags
+        get() = listOf(title) + creators + tags
+
+    val creators
+        get() = if (watchPage(uri)) credits?.names.orEmpty() else listOf(author)
 }
 
 val samples =
@@ -80,6 +86,7 @@ class Library(app: Application) : AndroidViewModel(app) {
         previous.forget()
         homeFeed.reset(site())
         searchFeed.reset(site())
+        resetDiscovery()
         onlineQuery = ""
         onlineFilter = SearchFilters()
         images.memoryCache?.clear()
@@ -102,6 +109,51 @@ class Library(app: Application) : AndroidViewModel(app) {
 
     val homeFeed = SiteFeed()
     val searchFeed = SiteFeed()
+    var exploreOnline by mutableStateOf(prefs.getBoolean("exploreOnline", true))
+        private set
+
+    fun chooseExplore(live: Boolean) {
+        exploreOnline = live
+        prefs.edit().putBoolean("exploreOnline", live).apply()
+    }
+
+    val exploreFeed = SiteFeed().apply { reset(site("latest-updates/"), "video_viewed_week") }
+    private val creditCache = mutableStateMapOf<String, VideoCredits>()
+    private val creditSlots = Semaphore(2)
+
+    internal fun resetDiscovery() {
+        exploreFeed.reset(site("latest-updates/"), "video_viewed_week")
+        creditCache.clear()
+    }
+
+    internal fun withCredits(c: Clip): Clip {
+        val id = siteId(c.uri) ?: return c
+        return c.credited(creditCache[id] ?: c.credits)
+    }
+
+    internal suspend fun loadCredits(c: Clip) {
+        val id = siteId(c.uri) ?: return
+        creditSlots.withPermit {
+            if (id in creditCache) return
+            val value = Rule34Video.credits(c.uri) ?: return
+            if (id !in creditCache) rememberCredits(c, value)
+        }
+    }
+
+    internal fun rememberCredits(c: Clip, value: VideoCredits?) {
+        val id = siteId(c.uri) ?: return
+        if (value == null) return
+        if (creditCache.size >= 300 && id !in creditCache)
+            creditCache.remove(creditCache.keys.first())
+        creditCache[id] = value
+        if (privateSession) return
+        val index = userClips.indexOfFirst { siteId(it.uri) == id }
+        if (index >= 0 && userClips[index].credits != value) {
+            userClips[index] = userClips[index].credited(value)
+            persist()
+        }
+    }
+
     val images by lazy { covers(app) }
     var online by mutableStateOf(prefs.getBoolean("sourceOnline", true))
         private set
@@ -120,20 +172,26 @@ class Library(app: Application) : AndroidViewModel(app) {
     }
 
     fun find(key: String): Clip? =
-        userClips.firstOrNull { it.id == key }
-            ?: samples.firstOrNull { it.id == key }
-            ?: current?.takeIf { it.id == key }
-            ?: selected?.takeIf { it.id == key }
-            ?: homeFeed.rows.firstOrNull { it.id == key }
-            ?: searchFeed.rows.firstOrNull { it.id == key }
+        (userClips.firstOrNull { it.id == key }
+                ?: samples.firstOrNull { it.id == key }
+                ?: current?.takeIf { it.id == key }
+                ?: selected?.takeIf { it.id == key }
+                ?: homeFeed.rows.firstOrNull { it.id == key }
+                ?: searchFeed.rows.firstOrNull { it.id == key }
+                ?: exploreFeed.rows.firstOrNull { it.id == key })
+            ?.let(::withCredits)
 
-    fun keep(clip: Clip) {
+    fun keep(rawClip: Clip) {
+        val clip = withCredits(rawClip)
         if (!clip.site) return
         val index = userClips.indexOfFirst { it.id == clip.id }
         if (index < 0) {
             userClips.add(0, clip.copy(thumbnail = storedPoster(clip.thumbnail)))
             persist()
-        } else refreshCovers(listOf(clip))
+        } else {
+            refreshCovers(listOf(clip))
+            rememberCredits(clip, clip.credits)
+        }
     }
 
     fun refreshCovers(clips: List<Clip>) {
@@ -152,15 +210,18 @@ class Library(app: Application) : AndroidViewModel(app) {
     }
 
     fun card(clip: Clip): Clip =
-        userClips
-            .firstOrNull { it.site && siteId(it.uri) == clip.id }
-            ?.let {
-                it.copy(
-                    thumbnail = clip.thumbnail.ifBlank { it.thumbnail },
-                    seconds = clip.seconds,
-                    metadata = clip.metadata,
-                )
-            } ?: clip
+        withCredits(
+            userClips
+                .firstOrNull { it.site && siteId(it.uri) == clip.id }
+                ?.let {
+                    it.copy(
+                        thumbnail = clip.thumbnail.ifBlank { it.thumbnail },
+                        seconds = clip.seconds,
+                        metadata = clip.metadata,
+                    )
+                }
+                ?.credited(clip.credits) ?: clip
+        )
 
     val userClips = mutableStateListOf<Clip>()
     val settings = mutableStateMapOf<String, Boolean>()
@@ -178,6 +239,7 @@ class Library(app: Application) : AndroidViewModel(app) {
         Diagnostics.paused = on
         homeFeed.reset(site())
         searchFeed.reset(site())
+        resetDiscovery()
         onlineQuery = ""
         onlineFilter = SearchFilters()
     }
@@ -233,14 +295,15 @@ class Library(app: Application) : AndroidViewModel(app) {
             val x = raw.getJSONObject(i)
             userClips.add(
                 Clip(
-                    x.getString("id"),
-                    x.getString("name"),
-                    x.getString("author"),
-                    x.getString("url"),
-                    x.getJSONArray("tags").strings(),
-                    seconds = x.optInt("seconds"),
-                    thumbnail = storedPoster(x.optString("poster")),
-                )
+                        x.getString("id"),
+                        x.getString("name"),
+                        if (watchPage(x.getString("url"))) "" else x.getString("author"),
+                        x.getString("url"),
+                        x.getJSONArray("tags").strings(),
+                        seconds = x.optInt("seconds"),
+                        thumbnail = storedPoster(x.optString("poster")),
+                    )
+                    .credited(readCredits(x.optJSONObject("credits")))
             )
         }
         prefs.all.forEach { (key, value) ->
@@ -341,7 +404,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     }
 
     fun edit(c: Clip, title: String, tags: String) {
-        val index = userClips.indexOf(c)
+        val index = userClips.indexOfFirst { it.id == c.id }
         if (index < 0) return
         val updated =
             c.copy(
@@ -349,7 +412,7 @@ class Library(app: Application) : AndroidViewModel(app) {
                 tags = tags.split(',').map(String::trim).filter(String::isNotBlank).distinct(),
             )
         userClips[index] = updated
-        if (current == c) current = updated
+        if (current?.id == c.id) current = updated
         persist()
     }
 
@@ -361,6 +424,7 @@ class Library(app: Application) : AndroidViewModel(app) {
                     .put("id", c.id)
                     .put("name", c.title)
                     .put("author", c.author)
+                    .put("credits", c.credits?.json())
                     .put("url", c.uri)
                     .put("tags", JSONArray(c.tags))
                     .put("seconds", c.seconds)
@@ -375,7 +439,7 @@ class Library(app: Application) : AndroidViewModel(app) {
         positions.remove(c.id)
         marks.remove(c.id)
         prefs.edit().remove("pos:" + c.id).remove("mark:" + c.id).apply()
-        userClips.remove(c)
+        userClips.removeAll { it.id == c.id }
         persist()
     }
 
@@ -384,7 +448,7 @@ class Library(app: Application) : AndroidViewModel(app) {
             watchPage(url) ->
                 play(
                     userClips.firstOrNull { it.uri == url }
-                        ?: Clip(siteId(url)!!, "Rule34Video", "Rule34Video", url, emptyList())
+                        ?: Clip(siteId(url)!!, "Rule34Video", "", url, emptyList())
                 )
             routeOf(url) != null -> openSite(url)
             catalogUrl(url) -> {
@@ -467,6 +531,7 @@ class Library(app: Application) : AndroidViewModel(app) {
             onlineQuery = ""
             homeFeed.reset(site())
             searchFeed.reset(site())
+            resetDiscovery()
             images.memoryCache?.clear()
             query = ""
             includes = emptySet()

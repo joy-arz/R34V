@@ -206,7 +206,10 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
         }
         "Explore" -> {
             item {
-                Primary("Search videos, tags or artists", false) { v.go("Search") }
+                Primary("Search my videos", false) {
+                    v.chooseSource(false)
+                    v.go("Search")
+                }
                 Section("Browse tags", "All tags") { v.go("Tags") }
                 Strip { v.tags.forEach { Pill(it) { v.go("Tag", it) } } }
                 Entry("Artists & sources", icons.Palette) { v.go("Artists") }
@@ -218,6 +221,10 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                     v.go("Website")
                 }
                 Section("Recently added")
+                if (batch.isEmpty())
+                    NoItems("No videos in your library yet.", "Explore live videos") {
+                        v.chooseExplore(true)
+                    }
             }
             videos(batch, false)
         }
@@ -276,7 +283,10 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
         "Tags",
         "Artists" -> {
             val tags = screen == "Tags"
-            val list = if (tags) v.tags else v.catalog.map { it.author }.distinct().sorted()
+            val list =
+                if (tags) v.tags
+                else
+                    v.catalog.flatMap { it.creators }.filter { it.isNotBlank() }.distinct().sorted()
             items(list) { word ->
                 Entry(
                     word,

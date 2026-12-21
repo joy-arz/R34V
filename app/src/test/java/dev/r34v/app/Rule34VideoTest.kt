@@ -8,7 +8,7 @@ class Rule34VideoTest {
     private val clip =
         """<article class="item">
         <a title="Test reel" href="/video/42/title/"><img data-rd-jpg="https://img.boomio-cdn.com/42.jpg"></a>
-        <span class="duration">01:23</span><a href="/members/a/">Artist</a>
+        <span class="duration">01:23</span><a href="/members/88/">Uploader</a><a href="/models/artist/">Artist</a>
         <a href="/videos/42/duplicate/">More</a></article>"""
 
     @Test

@@ -384,7 +384,8 @@ fun Cover(c: Clip, mod: Modifier = Modifier, avatar: Boolean = false, progress: 
 }
 
 @Composable
-fun CardVideo(c: Clip, compact: Boolean = false) {
+fun CardVideo(c: Clip, compact: Boolean = false, live: Boolean = false) {
+    if (live) LoadCredits(c)
     val v = LocalLibrary.current
     val progress =
         if (v.privateSession || !v.enabled("Watch history") || c.seconds == 0) 0f
@@ -416,22 +417,38 @@ fun CardVideo(c: Clip, compact: Boolean = false) {
                     Modifier.fillMaxWidth(.34f).aspectRatio(16 / 9f).clickable { v.play(c) },
                     progress = progress,
                 )
-            else Cover(c, Modifier.size(38.dp).clickable { v.go("Creator", c.author) }, true)
+            else if (!watchPage(c.uri))
+                Cover(c, Modifier.size(38.dp).clickable { v.go("Creator", c.author) }, true)
             Column(
                 Modifier.weight(1f).clickable { v.play(c) }.heightIn(min = 48.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Label(c.title, if (compact) 15 else 17, bold = true, lines = 2)
-                Label(
-                    when {
-                        c.site && detail.isNotBlank() && c.author == "Rule34Video" -> detail
-                        compact || detail.isBlank() -> c.author
-                        else -> c.author + " · " + detail
-                    },
-                    13,
-                    Muted,
-                    lines = 2,
-                )
+                if (watchPage(c.uri)) {
+                    c.credits?.let { info ->
+                        Label(
+                            if (info.artists.isEmpty()) "Artist not listed"
+                            else info.artistLabel + " · " + info.artistNames,
+                            14,
+                            Paper,
+                            lines = 2,
+                        )
+                        Label(
+                            info.uploader?.let { "Uploaded by " + it.name }
+                                ?: "Uploader not listed",
+                            13,
+                            Muted,
+                            lines = 1,
+                        )
+                    }
+                    if (detail.isNotBlank()) Label(detail, 13, Muted, lines = 1)
+                } else
+                    Label(
+                        if (compact || detail.isBlank()) c.author else c.author + " · " + detail,
+                        13,
+                        Muted,
+                        lines = 2,
+                    )
             }
             Tool(icons.MoreVert, "Actions for " + c.title) {
                 v.selected = c
@@ -455,7 +472,7 @@ fun Welcome(exit: () -> Unit) {
             17,
         )
         Label(
-            "Open your videos, keep private lists and save authorised media offline. Choose Rule34Video to load public videos and covers directly in R34V. Switch to My videos for your own library.",
+            "Open your videos, keep private lists and save authorised media offline. Explore loads public videos, covers and credits from Rule34Video. Choose My videos to browse your own library.",
             16,
             Muted,
         )
@@ -521,7 +538,11 @@ fun TopBar() {
             ) {
                 v.set("Blur artwork", !v.enabled("Blur artwork"))
             }
-            if (v.page.screen != "Library") Tool(icons.Search, "Search") { v.go("Search") }
+            if (v.page.screen != "Library")
+                Tool(icons.Search, "Search") {
+                    if (v.page.screen == "Explore") v.chooseSource(v.exploreOnline)
+                    v.go("Search")
+                }
             Tool(icons.AddCircleOutline, "Add video") { v.dialog = Page("Add") }
         }
         if (v.page.screen == "Library" || v.page.screen == "Downloads")
@@ -554,7 +575,8 @@ fun Root() {
         Column(Modifier.fillMaxSize()) {
             TopBar()
             val page = v.page
-            val canBrowse = page.screen in listOf("Home", "Search")
+            val explore = page.screen == "Explore"
+            val canBrowse = explore || page.screen in listOf("Home", "Search")
             if (canBrowse) SourceBar(v)
             if (page.screen == "Diagnostics") {
                 Box(Modifier.weight(1f)) { DiagnosticPanel() }
@@ -568,9 +590,9 @@ fun Root() {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     key(page, v.member, v.signedIn) { MemberScreen(page) }
                 }
-            } else if (canBrowse && v.online) {
+            } else if (canBrowse && (if (explore) v.exploreOnline else v.online)) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    key(page.screen) { NativeFeed(v, page.screen == "Search") }
+                    key(page.screen) { NativeFeed(v, page.screen == "Search", explore) }
                 }
             } else {
                 val scope =

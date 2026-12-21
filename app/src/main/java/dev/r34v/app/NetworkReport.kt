@@ -80,13 +80,21 @@ internal fun addressFamily(addresses: List<InetAddress>): Family {
 
 internal fun failureCode(error: Throwable): String {
     val causes = generateSequence(error) { it.cause }.take(8).toList()
+    // OkHttp may surface a failed route and attach the TLS failure on a different route.
+    val attempts =
+        causes +
+            causes.flatMap { cause ->
+                cause.suppressed.take(4).flatMap { other ->
+                    generateSequence(other) { it.cause }.take(8).toList()
+                }
+            }
     // Only return a fixed code. Exception text may contain URLs and private addresses.
     fun contains(value: String) =
         causes.any { it.message?.contains(value, ignoreCase = true) == true }
     return when {
         error is SignedOut -> "sign-in-required"
         error is SiteError -> "site-response"
-        causes.any { it is SSLPeerUnverifiedException || it is CertificateException } ->
+        attempts.any { it is SSLPeerUnverifiedException || it is CertificateException } ->
             "certificate"
         causes.any { it is UnknownHostException } -> "dns"
         causes.any { it is SecurityException } || contains("EACCES") || contains("EPERM") ->
@@ -128,6 +136,7 @@ internal fun classifyEvent(request: Request): Event =
         "review",
         "community_review.php" -> Event.COMMUNITY
         "video",
+        "popup-video",
         "videos" -> Event.PLAYER
         "contents" ->
             if (request.url.encodedPath.contains("videos_screenshots")) Event.ARTWORK

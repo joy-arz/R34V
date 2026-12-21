@@ -248,28 +248,30 @@ fun Watch(c: Clip, player: ExoPlayer) {
                         14,
                         Muted,
                     )
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Cover(c, Modifier.size(40.dp), true)
-                        Label(
-                            c.author,
-                            16,
-                            bold = true,
-                            mod =
-                                Modifier.weight(1f)
-                                    .clickable {
-                                        v.showPlayer = false
-                                        v.go("Creator", c.author)
-                                    }
-                                    .padding(10.dp),
-                            lines = 2,
-                        )
-                        Pill(if (follow) "Following" else "Follow", !follow) {
-                            v.toggle("Following", c.author)
+                    if (watchPage(c.uri)) CreditRows(c)
+                    else
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Cover(c, Modifier.size(40.dp), true)
+                            Label(
+                                c.author,
+                                16,
+                                bold = true,
+                                mod =
+                                    Modifier.weight(1f)
+                                        .clickable {
+                                            v.showPlayer = false
+                                            v.go("Creator", c.author)
+                                        }
+                                        .padding(10.dp),
+                                lines = 2,
+                            )
+                            Pill(if (follow) "Following" else "Follow", !follow) {
+                                v.toggle("Following", c.author)
+                            }
                         }
-                    }
                     if (c.site && v.playingInfo != null && v.playingInfo!!.streams.size > 1)
                         Strip {
                             v.playingInfo!!.streams.forEach { choice ->
@@ -343,13 +345,17 @@ fun Watch(c: Clip, player: ExoPlayer) {
                     val items =
                         if (section == "Queue") v.clips("Queue")
                         else if (c.site)
-                            (if (v.page.screen == "Search") v.searchFeed else v.homeFeed)
+                            (when (v.page.screen) {
+                                    "Search" -> v.searchFeed
+                                    "Explore" -> v.exploreFeed
+                                    else -> v.homeFeed
+                                })
                                 .rows
+                                .map(v::card)
                                 .filter {
                                     it.id != c.id &&
                                         it.terms.none { term -> term in v.ids("Muted") }
                                 }
-                                .map(v::card)
                         else
                             v.catalog
                                 .filter { it != c && !it.site }
@@ -366,7 +372,9 @@ fun Watch(c: Clip, player: ExoPlayer) {
                             }
                         }
                     if (items.isEmpty()) item { Label("No videos here yet.", 15, Muted) }
-                    items(items, key = { it.id }) { CardVideo(it, true) }
+                    items(items, key = { it.id }) {
+                        CardVideo(it, true, live = section != "Queue" && c.site)
+                    }
                 }
             }
     }

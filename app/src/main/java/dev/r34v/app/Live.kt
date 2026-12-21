@@ -71,16 +71,21 @@ fun SourceBar(v: Library) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Pill("Rule34Video", v.online) { v.chooseSource(true) }
-        Pill("My videos", !v.online) { v.chooseSource(false) }
+        val explore = v.page.screen == "Explore"
+        val online = if (explore) v.exploreOnline else v.online
+        fun choose(value: Boolean) {
+            if (explore) v.chooseExplore(value) else v.chooseSource(value)
+        }
+        Pill("Rule34Video", online) { choose(true) }
+        Pill("My videos", !online) { choose(false) }
         Spacer(Modifier.weight(1f))
         Tool(icons.Download, "Downloads") { v.go("Downloads") }
     }
 }
 
 @Composable
-fun NativeFeed(v: Library, search: Boolean) {
-    val feed = if (search) v.searchFeed else v.homeFeed
+fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
+    val feed = if (explore) v.exploreFeed else if (search) v.searchFeed else v.homeFeed
     val focus = LocalFocusManager.current
     val state = feed.scroll
     val version = feed.version
@@ -139,23 +144,55 @@ fun NativeFeed(v: Library, search: Boolean) {
         }
         if (!showResults) return@Column
         val sorts =
-            listOf((if (search) "Relevant" else "Newest") to "") +
-                (if (search) listOf("Newest" to "post_date") else emptyList()) +
+            if (explore)
                 listOf(
-                    "Most viewed" to "video_viewed",
+                    "This week" to "video_viewed_week",
+                    "Today" to "video_viewed_today",
+                    "This month" to "video_viewed_month",
+                    "All time" to "video_viewed",
+                    "Newest" to "",
                     "Top rated" to "rating",
-                    "Longest" to "duration",
                     "Random" to "pseudo_rand",
                 )
+            else
+                listOf((if (search) "Relevant" else "Newest") to "") +
+                    (if (search) listOf("Newest" to "post_date") else emptyList()) +
+                    listOf(
+                        "Most viewed" to "video_viewed",
+                        "Top rated" to "rating",
+                        "Longest" to "duration",
+                        "Random" to "pseudo_rand",
+                    )
         LazyColumn(
             Modifier.fillMaxSize(),
             state = state,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
         ) {
+            if (explore)
+                item("directories") {
+                    Strip {
+                        Pill("Artists", image = icons.Palette) { v.go("Top artists") }
+                        Pill("Tags", image = icons.Tag) { v.go("Tag dictionary") }
+                        Pill("Categories") { v.go("Categories") }
+                        Pill("Characters") { v.go("Top characters") }
+                        Pill("Playlists") { v.go("Public playlists") }
+                        Pill("Community") { v.go("Community") }
+                        Pill("Saved searches") { v.go("Saved searches") }
+                        Pill("All directories") { v.go("Website") }
+                    }
+                    Section(
+                        when (feed.sort) {
+                            "" -> "Newest videos"
+                            "pseudo_rand" -> "Random videos"
+                            "rating" -> "Top rated videos"
+                            else -> "Popular videos"
+                        }
+                    )
+                }
             item("sorts") {
                 Strip {
                     Tool(icons.Refresh, "Refresh videos") { feed.reset(feed.start, feed.sort) }
-                    if (!search) {
+                    if (!search && !explore) {
                         if (feed.start != site()) Pill("Home") { feed.reset(site()) }
                         Pill("For you", personalized) { feed.reset(site("for-you/")) }
                         Pill("Short loops", feed.start.contains("duration_to=60")) {
@@ -182,7 +219,7 @@ fun NativeFeed(v: Library, search: Boolean) {
             items(feed.rows, key = { it.id }) { raw ->
                 val c = v.card(raw)
                 if (c.terms.none { it in v.ids("Muted") }) {
-                    CardVideo(c)
+                    CardVideo(c, live = true)
                     if (personalized && v.signedIn && !v.privateSession) Feedback(c, v, feed)
                 }
             }
@@ -214,12 +251,13 @@ fun NativeFeed(v: Library, search: Boolean) {
         }
         // Only one in-flight request per cursor. Leaving the screen cancels it.
         val upcoming = feed.next
-        val count = feed.rows.size
         val closeToEnd by
-            remember(state, count) {
+            remember(state) {
                 derivedStateOf {
-                    count == 0 ||
-                        (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= count - 2
+                    val layout = state.layoutInfo
+                    feed.rows.isEmpty() ||
+                        (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >=
+                            layout.totalItemsCount - 4
                 }
             }
         if (!v.restoring && upcoming != null && feed.error.isEmpty() && closeToEnd)
@@ -240,12 +278,13 @@ fun SiteAction(c: Clip, download: Boolean, save: (Variant, String) -> Unit) {
         try {
             val detail =
                 info
-                    ?: if (v.signedIn) {
+                    ?: if (v.signedIn && !v.privateSession) {
                         val doc = v.member.page(c.uri)
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                             Rule34Video.parseVideo(c.uri, doc.outerHtml())
                         }
                     } else Rule34Video.resolve(c.uri)
+            v.rememberCredits(c, detail.credits)
             if (download)
                 chosen =
                     detail.downloads
@@ -259,12 +298,13 @@ fun SiteAction(c: Clip, download: Boolean, save: (Variant, String) -> Unit) {
                         ?: throw SiteError("This video has no supported stream.")
                 v.begin(
                     c.copy(
-                        tags = c.tags.ifEmpty { detail.tags },
-                        thumbnail = c.thumbnail.ifBlank { detail.thumbnail },
-                        title =
-                            if (c.title == "Rule34Video") detail.title.ifBlank { c.title }
-                            else c.title,
-                    ),
+                            tags = c.tags.ifEmpty { detail.tags },
+                            thumbnail = c.thumbnail.ifBlank { detail.thumbnail },
+                            title =
+                                if (c.title == "Rule34Video") detail.title.ifBlank { c.title }
+                                else c.title,
+                        )
+                        .credited(detail.credits),
                     v.requestedPosition,
                     detail,
                     best,

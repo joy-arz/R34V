@@ -144,6 +144,10 @@ internal fun Document.nextMemberPage(screen: String): String? {
         val offset = selectFirst("[data-twt-more=popular]")?.attr("data-twt-offset")?.toIntOrNull()
         if (offset != null && offset > 0) return tagsUrl(offset)
     }
+    if (screen == "Artist") {
+        return select(".pagination .next a[href], a[rel*=next], .fs-pager a[rel=next]")
+            .firstNotNullOfOrNull { nextListing(location(), it.absUrl("href")) }
+    }
     if (screen == "Top artists") {
         val params =
             selectFirst(".next a[data-block-id=list_models_models_list]")
@@ -166,7 +170,6 @@ internal fun Document.nextMemberPage(screen: String): String? {
             "Comments" -> ".comments-block a[rel*=next],.comments-block .next a[href]"
             "Related videos",
             "Tag details",
-            "Artist",
             "Character",
             "Upload video",
             "Edit upload",

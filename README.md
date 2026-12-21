@@ -11,7 +11,7 @@ Use Android Studio with JDK 21, Android SDK 36 and a device running Android 8.0 
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Choose Rule34Video to browse online or My videos to use a local library. Home and search have separate scrolling feeds. Open a video to select stream quality, read comments or save it. Downloads use app-private storage by default. Settings → Storage & network lets you choose a folder and a limit of 10, 25 or 50 GB or No Limit. External files can be visible outside R34V. Removing the download also deletes its exported copy. Only save media you have permission to keep.
+Choose Rule34Video to browse online or My videos to use a local library. Home, Explore and Search have independent scrolling feeds. Open a video to select stream quality, read comments or save it. Downloads use app-private storage by default. Settings → Storage & network lets you choose a folder and a limit of 10, 25 or 50 GB or No Limit. External files can be visible outside R34V. Removing the download also deletes its exported copy. Only save media you have permission to keep.
 
 ## Accounts and privacy
 
@@ -26,6 +26,9 @@ Choose Rule34Video to browse online or My videos to use a local library. Home an
 The client reads website markup and server-provided forms. Site changes, account permissions and extra verification may limit individual features. The account, publishing and review tools are experimental. Some controls appear only when a compatible form or role is available. An upload needs an accessible local file with a known length and a first-party upload endpoint. Stay on the form during the upload. Replies use mentions when the server has no thread field. Activity refreshes on demand.
 
 ## Playback and discovery
+
+- Explore starts with the most viewed videos this week. Switch to today, this month, all time, newest, top rated or random. Open the artist, tag, category, character, playlist or community directories from the top row. My videos in Explore is a separate local view.
+- Live video cards load credits from the site’s public video preview as you browse. Open the actions menu or player to see all artists and the uploader. Tap a name to open that profile. A missing artist is shown as unlisted when the site supplies no credit. Credits for saved videos are kept on the device when available. Older entries can refresh as you browse.
 
 - Search supports suggestions, included and excluded tags, categories and artists, duration, date and quality filters. Lists load more results as you scroll.
 - Tap the video to show compact controls. Double-tap the left or right side to seek five seconds. Choose a preferred resolution in Storage & network.

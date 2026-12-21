@@ -471,15 +471,19 @@ fun Dialogs(page: Page) {
                                             close()
                                         }
                                     }
-                                    Entry("View source", icons.Person, c.author) {
-                                        v.showPlayer = false
-                                        v.go("Creator", c.author)
-                                    }
-                                    if (!c.sample && c in v.userClips)
+                                    if (watchPage(c.uri)) {
+                                        LoadCredits(c)
+                                        CreditRows(c)
+                                    } else
+                                        Entry("View source", icons.Person, c.author) {
+                                            v.showPlayer = false
+                                            v.go("Creator", c.author)
+                                        }
+                                    if (!c.sample && v.userClips.any { it.id == c.id })
                                         Entry("Edit title and tags", icons.Edit) {
                                             v.dialog = Page("Edit video", key)
                                         }
-                                    if (!c.sample && c in v.userClips)
+                                    if (!c.sample && v.userClips.any { it.id == c.id })
                                         Entry("Remove video", icons.DeleteOutline) {
                                             v.dialog = Page("Remove video", key)
                                         }

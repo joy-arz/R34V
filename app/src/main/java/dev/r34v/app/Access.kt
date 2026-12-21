@@ -260,6 +260,7 @@ internal fun Access(screen: String) {
                                 v.signedIn = true
                                 v.homeFeed.reset(v.homeFeed.start, v.homeFeed.sort)
                                 v.searchFeed.reset(v.searchFeed.start, v.searchFeed.sort)
+                                v.resetDiscovery()
                                 ctx.note("Signed in")
                             } else complete = true
                         } catch (e: CancellationException) {

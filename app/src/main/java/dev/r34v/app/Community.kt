@@ -283,10 +283,12 @@ internal fun MemberScreen(page: Page) {
                         Label(it, 16, mod = Modifier.padding(vertical = 8.dp))
                     }
                     items(
-                        part.clips.filter { c -> c.terms.none { it in v.ids("Muted") } },
+                        part.clips.map(v::card).filter { c ->
+                            c.terms.none { it in v.ids("Muted") }
+                        },
                         key = { "clip-" + it.id },
                     ) { clip ->
-                        CardVideo(v.card(clip), true)
+                        CardVideo(clip, true, live = true)
                         if (screen == "My uploads")
                             UploadOptions(data, part.document, clip.id.removePrefix("r34v-"))
                         if (

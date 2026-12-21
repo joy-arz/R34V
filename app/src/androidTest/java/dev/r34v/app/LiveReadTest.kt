@@ -56,7 +56,6 @@ class LiveReadTest {
     @Test
     fun nativeConnectionReportAndPosters() {
         assumeLive()
-        SiteNetwork.init(InstrumentationRegistry.getInstrumentation().targetContext)
         runBlocking {
             val probe = ConnectionProbe()
             val result = Rule34Video.probe(probe)
@@ -80,6 +79,25 @@ class LiveReadTest {
         }
     }
 
-    private fun assumeLive() =
+    @Test
+    fun exploreAndCreditLookup() {
+        assumeLive()
+        runBlocking {
+            val first = Rule34Video.list(withSort(site("latest-updates/"), "video_viewed_week"))
+            val next = requireNotNull(first.next)
+            assertTrue(next.contains("sort_by=video_viewed_week"))
+            val second = Rule34Video.list(next)
+            assertTrue(second.videos.any { video -> first.videos.none { it.id == video.id } })
+            val credits = first.videos.take(3).firstNotNullOfOrNull { Rule34Video.credits(it.uri) }
+            assertNotNull(credits)
+            assertTrue(credits!!.names.isNotEmpty())
+            assertTrue(credits.artists.all { it.url.startsWith(site("models/")) })
+            assertTrue(credits.uploader?.url?.startsWith(site("members/")) != false)
+        }
+    }
+
+    private fun assumeLive() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")
+        SiteNetwork.init(InstrumentationRegistry.getInstrumentation().targetContext)
+    }
 }
