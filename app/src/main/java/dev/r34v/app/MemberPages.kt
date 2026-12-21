@@ -183,14 +183,16 @@ internal fun Document.nextMemberPage(screen: String): String? {
             else -> ".ma-pager a[rel*=next],.pagination .next a[href],a[rel*=next]"
         }
     for (link in select(selector)) {
-        val url = link.absUrl("href").toHttpUrlOrNull()?.takeIf(::firstParty) ?: continue
-        if (url == base || url.fragment != null) continue
+        val raw = link.absUrl("href").toHttpUrlOrNull()?.takeIf(::firstParty) ?: continue
+        val url = raw.newBuilder().fragment(null).build()
+        if (url == base.newBuilder().fragment(null).build()) continue
         val a = base.encodedPath
         val b = url.encodedPath
         if (
             a != b &&
-                !(screen in directories &&
-                    a.replace(Regex("/[0-9]+/$"), "/") == b.replace(Regex("/[0-9]+/$"), "/"))
+                !((screen in directories || screen in videoLists || screen == "Subscriptions") &&
+                    a.replace(Regex("(?<!/playlists)/[0-9]+/$"), "/") ==
+                        b.replace(Regex("(?<!/playlists)/[0-9]+/$"), "/"))
         )
             continue
         if (
@@ -251,10 +253,10 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
         "Top contributors" ->
             collect(".cp-tgr a[href]", setOf("Member"), ".cp-li", ".cp-li__s,.cp-li__v")
         "Subscriptions" ->
-            collect(
-                ".ma-card a[href],.ma-grid a[href],.ma-list a[href],.ma-sub a[href],.cp-cr__n a",
-                setOf("Member", "Browse", "Online playlist"),
-            )
+            subscriptionTopics(doc).forEach { t ->
+                links[t.url] =
+                    Destination(t.name, t.kind.route.ifEmpty { "Browse" }, t.url, t.kind.label)
+            }
         "Comments" -> collect(".vp-credits a[href]", setOf("Member"))
         "Public playlists",
         "Member playlists" ->
@@ -331,9 +333,9 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
         when (screen) {
             in videoLists,
             "Artist",
-            "Character",
-            "Related videos" ->
+            "Character" ->
                 Rule34Video.parseCards(doc).values.filter { it.id != siteId(doc.location()) }
+            "Related videos" -> Rule34Video.relatedClips(doc)
             else -> emptyList()
         }
     return MemberPage(

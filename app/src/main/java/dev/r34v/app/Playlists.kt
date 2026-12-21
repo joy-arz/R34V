@@ -83,6 +83,7 @@ internal fun OnlineListOptions(data: MemberLoad, doc: Document) {
             doc.caption(".ma-hero__id h1,.ma-card__h h1,.main-container h1").ifBlank { "Playlist" }
         )
         Strip {
+            if (!own) WebsiteSubscription(data, doc)
             if (share != null) Pill("Share link", image = icons.Share) { ctx.shareList(share) }
             if (own) {
                 Pill("Edit", image = icons.Edit) { editing = !editing }

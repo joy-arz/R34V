@@ -37,7 +37,8 @@ data class Clip(
     fun source(q: Int) = if (sample) "asset:///reel_${art}_${sampleQuality(q)}.mp4" else uri
 
     val terms
-        get() = listOf(title) + creators + tags
+        get() =
+            (listOf(title) + creators + tags + credits?.tags.orEmpty().map { it.name }).distinct()
 
     val creators
         get() = if (watchPage(uri)) credits?.names.orEmpty() else listOf(author)
@@ -107,6 +108,15 @@ class Library(app: Application) : AndroidViewModel(app) {
         if (destination != null) go(destination.screen, destination.key) else openLive(url)
     }
 
+    internal val following = FollowingFeed()
+    internal var guest by mutableStateOf(MemberClient())
+        private set
+
+    internal val browser
+        get() = if (privateSession || !signedIn) guest else member
+
+    internal fun checkedMetadata(c: Clip) = siteId(c.uri)?.let { creditCache[it]?.complete } == true
+
     val homeFeed = SiteFeed()
     val searchFeed = SiteFeed()
     var exploreOnline by mutableStateOf(prefs.getBoolean("exploreOnline", true))
@@ -114,7 +124,7 @@ class Library(app: Application) : AndroidViewModel(app) {
 
     fun chooseExplore(live: Boolean) {
         exploreOnline = live
-        prefs.edit().putBoolean("exploreOnline", live).apply()
+        if (!privateSession) prefs.edit().putBoolean("exploreOnline", live).apply()
     }
 
     val exploreFeed = SiteFeed().apply { reset(site("latest-updates/"), "video_viewed_week") }
@@ -124,6 +134,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     internal fun resetDiscovery() {
         exploreFeed.reset(site("latest-updates/"), "video_viewed_week")
         creditCache.clear()
+        following.reset()
     }
 
     internal fun withCredits(c: Clip): Clip {
@@ -134,9 +145,9 @@ class Library(app: Application) : AndroidViewModel(app) {
     internal suspend fun loadCredits(c: Clip) {
         val id = siteId(c.uri) ?: return
         creditSlots.withPermit {
-            if (id in creditCache) return
+            if (checkedMetadata(c)) return
             val value = Rule34Video.credits(c.uri) ?: return
-            if (id !in creditCache) rememberCredits(c, value)
+            if (!checkedMetadata(c)) rememberCredits(c, value)
         }
     }
 
@@ -168,7 +179,7 @@ class Library(app: Application) : AndroidViewModel(app) {
 
     fun chooseSource(native: Boolean) {
         online = native
-        prefs.edit().putBoolean("sourceOnline", native).apply()
+        if (!privateSession) prefs.edit().putBoolean("sourceOnline", native).apply()
     }
 
     fun find(key: String): Clip? =
@@ -178,7 +189,8 @@ class Library(app: Application) : AndroidViewModel(app) {
                 ?: selected?.takeIf { it.id == key }
                 ?: homeFeed.rows.firstOrNull { it.id == key }
                 ?: searchFeed.rows.firstOrNull { it.id == key }
-                ?: exploreFeed.rows.firstOrNull { it.id == key })
+                ?: exploreFeed.rows.firstOrNull { it.id == key }
+                ?: following.rows.firstOrNull { it.id == key })
             ?.let(::withCredits)
 
     fun keep(rawClip: Clip) {
@@ -230,12 +242,26 @@ class Library(app: Application) : AndroidViewModel(app) {
     val marks = mutableStateMapOf<String, Long>()
     val stack = mutableStateListOf(Page("Home"))
     var accepted by mutableStateOf(prefs.getBoolean("accepted", false))
-    var hidden by mutableStateOf(false)
+    var hidden by mutableStateOf(prefs.getBoolean("setting:Require unlock", false))
     var privateSession by mutableStateOf(false)
         private set
 
     fun privateMode(on: Boolean) {
         privateSession = on
+        guest = MemberClient()
+        val screen = page
+        tab("Home")
+        if (screen.screen == "Privacy & safety") go(screen.screen)
+        stopPlayback()
+        selected = null
+        batchClips = emptyList()
+        dialog = null
+        images.memoryCache?.clear()
+        online = prefs.getBoolean("sourceOnline", true)
+        exploreOnline = prefs.getBoolean("exploreOnline", true)
+        query = ""
+        includes = emptySet()
+        excludes = emptySet()
         Diagnostics.paused = on
         homeFeed.reset(site())
         searchFeed.reset(site())
@@ -273,10 +299,12 @@ class Library(app: Application) : AndroidViewModel(app) {
         get() = stack.last()
 
     val all
-        get() = userClips.toList() + if (enabled("Sample reels")) samples else emptyList()
+        get() =
+            userClips.toList() +
+                if (BuildConfig.DEBUG && enabled("Sample reels")) samples else emptyList()
 
     val catalog
-        get() = all.filter { c -> c.terms.none { it in ids("Muted") } }
+        get() = all.filterNot(::muted)
 
     val tags
         get() = catalog.flatMap { it.tags }.distinct().sorted()
@@ -337,7 +365,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     fun accept(samples: Boolean, browse: Boolean = false) {
         chooseSource(browse)
         set("Sample reels", samples)
-        if (samples || browse) set("Blur artwork", false)
+        if (samples && BuildConfig.DEBUG) set("Blur artwork", false)
         accepted = true
         prefs.edit().putBoolean("accepted", true).apply()
     }
@@ -516,6 +544,7 @@ class Library(app: Application) : AndroidViewModel(app) {
         e.apply()
         positions.clear()
         save("History", emptyList())
+        save("Read following", emptyList())
     }
 
     fun hide() {
@@ -528,6 +557,9 @@ class Library(app: Application) : AndroidViewModel(app) {
         stream = null
         playingInfo = null
         if (privateSession) {
+            guest = MemberClient()
+            batchClips = emptyList()
+            onlineFilter = SearchFilters()
             onlineQuery = ""
             homeFeed.reset(site())
             searchFeed.reset(site())
@@ -551,9 +583,11 @@ class Library(app: Application) : AndroidViewModel(app) {
 
     fun results(): List<Clip> {
         val found = catalog.filter { matchesQuery(it.terms, query, includes, excludes) }
+        val sources = topics()
+        fun score(c: Clip) =
+            sources.count(c::matchesSource) + c.terms.count { it in ids("Following") }
         return when (sort) {
-            "Following first" ->
-                found.sortedByDescending { it.terms.count { x -> x in ids("Following") } }
+            "Following first" -> found.sortedByDescending(::score)
             "Longest" -> found.sortedByDescending { it.seconds }
             "A–Z" -> found.sortedBy { it.title.lowercase() }
             "Random" -> {
@@ -561,10 +595,7 @@ class Library(app: Application) : AndroidViewModel(app) {
                 found.sortedBy { order[it.id] ?: -1 }
             }
             "For you" ->
-                found.sortedByDescending { c ->
-                    c.terms.count { it in ids("Following") } +
-                        if (c.id in ids("Favourites")) 1 else 0
-                }
+                found.sortedByDescending { c -> score(c) + if (c.id in ids("Favourites")) 1 else 0 }
             else -> found
         }
     }

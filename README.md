@@ -13,13 +13,22 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Choose Rule34Video to browse online or My videos to use a local library. Home, Explore and Search have independent scrolling feeds. Open a video to select stream quality, read comments or save it. Downloads use app-private storage by default. Settings → Storage & network lets you choose a folder and a limit of 10, 25 or 50 GB or No Limit. External files can be visible outside R34V. Removing the download also deletes its exported copy. Only save media you have permission to keep.
 
+## Following
+
+- Tap Follow beside a credit, or Follow on device on an artist, uploader or tag page. Device follows load videos from the live site and stay on this device. The website action appears separately on supported profiles and public playlists when signed in.
+- Following → All interleaves pages from device follows and website subscriptions, removing duplicate video IDs. Choose one source group to browse it alone. Refresh to pick up changes from other devices. Failed sources can be retried separately.
+- Mark read and Unread only use local marks. Clear them from Manage or by clearing history. These marks are independent of the website and are hidden in private sessions.
+- Saved matches uses the local library. Older name-only follows stay here because the same name can belong to multiple artists, uploaders or tags. Visit the matching page and use Link old follow, or create a device follow and remove the old name in Manage.
+- The release build excludes sample videos. They are available in debug builds for offline testing.
+
 ## Accounts and privacy
 
 - Open Account to sign in, create an account, request a password reset or resend a confirmation email. Verification codes must be entered by the user.
 - Account saves and device lists are separate. Use Account saves on the player to change online favorites, watch later or playlist membership.
 - Sign-in requests go directly to the site. R34V requests a remembered session and stores cookies encrypted with an Android Keystore key in the app's no-backup directory. The app never saves the password.
 - Closing R34V keeps the session. The server can expire or revoke it. Sign out removes the local session and attempts to end the server session. Downloads and device lists remain.
-- Private viewing pauses device history. A signed-in website can still record activity. Requests for artwork and media use separate clients without the account cookie jar.
+- Private sessions pause local history and hide account pages. Browsing uses guest requests. The website and network may still observe activity. Explicit saves, device follows and downloads persist. Requests for artwork and media use separate clients without the account cookie jar.
+- Settings → Privacy & safety → Require unlock uses the Android screen lock when you reopen or unhide the app. Signing out is separate.
 
 ## Compatibility
 
@@ -30,8 +39,8 @@ The client reads website markup and server-provided forms. Site changes, account
 - Explore starts with the most viewed videos this week. Switch to today, this month, all time, newest, top rated or random. Open the artist, tag, category, character, playlist or community directories from the top row. My videos in Explore is a separate local view.
 - Live video cards load credits from the site’s public video preview as you browse. Open the actions menu or player to see all artists and the uploader. Tap a name to open that profile. A missing artist is shown as unlisted when the site supplies no credit. Credits for saved videos are kept on the device when available. Older entries can refresh as you browse.
 
-- Search supports suggestions, included and excluded tags, categories and artists, duration, date and quality filters. Lists load more results as you scroll.
-- Tap the video to show compact controls. Double-tap the left or right side to seek five seconds. Choose a preferred resolution in Storage & network.
+- Saved website searches keep the query, filters and sort order on this device. Open Saved searches to rename, rerun or delete them. Search supports suggestions, included and excluded tags, categories and artists, duration, date and quality filters. Lists load more results as you scroll.
+- Related videos come from the current watch page. Open a tag in Details to see its entry and browse its live videos. Tap the video to show compact controls. Double-tap the left or right side to seek five seconds. Choose a preferred resolution in Storage & network.
 - Select videos from a feed or list for a batch download. Signed download links can be renewed from the original video page when the transfer is still authorized. The app needs room to stage a file even with No Limit selected.
 
 ## Connection and updates

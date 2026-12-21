@@ -116,6 +116,59 @@ internal fun AccountSaves(data: MemberLoad, doc: Document) {
     }
 }
 
+internal data class SubscriptionAction(val action: String, val field: String, val id: String)
+
+internal fun subscriptionAction(doc: Document): SubscriptionAction? {
+    val url = doc.location()
+    val source = topic("Source", url) ?: return null
+    val type =
+        when (source.kind) {
+            Kind.MEMBER -> "user"
+            Kind.ARTIST -> "model"
+            Kind.PLAYLIST -> "playlist"
+            Kind.CATEGORY -> "category"
+            else -> return null
+        }
+    val expected = source.url.removePrefix(site()).split('/').getOrNull(1)?.toLongOrNull()
+    for (action in listOf("unsubscribe", "subscribe")) {
+        val controls =
+            doc.select("[data-$action-to=$type][data-id]").filter {
+                it.closest(
+                    ".hidden,[hidden],[style*=display:none],[style*=display: none],aside,.item,.ma-v,.sidebar-aside"
+                ) == null
+            }
+        val ids =
+            controls
+                .mapNotNull { it.attr("data-id").toLongOrNull() }
+                .filter {
+                    it > 0 && (source.kind !in setOf(Kind.MEMBER, Kind.PLAYLIST) || it == expected)
+                }
+                .distinct()
+        if (ids.size > 1) return null
+        ids.singleOrNull()?.let {
+            return SubscriptionAction(action, action + "_" + type + "_id", it.toString())
+        }
+    }
+    return null
+}
+
+@Composable
+internal fun WebsiteSubscription(data: MemberLoad, doc: Document) {
+    if (data.v.privateSession) return
+    if (!data.v.signedIn) {
+        Pill("Sign in to subscribe") { data.v.go("Sign in") }
+        return
+    }
+    val op = remember(doc) { subscriptionAction(doc) } ?: return
+    val add = op.action == "subscribe"
+    Pill(if (add) "Subscribe on website" else "Unsubscribe on website", add) {
+        data.send(if (add) "Subscribed" else "Unsubscribed") {
+            mutate(doc.location(), op.action, mapOf(op.field to op.id))
+            data.v.following.reset()
+        }
+    }
+}
+
 @Composable
 internal fun Profile(data: MemberLoad, doc: Document) {
     val v = data.v
@@ -136,19 +189,11 @@ internal fun Profile(data: MemberLoad, doc: Document) {
         )
         val info = doc.caption(".ma-about")
         if (info.isNotBlank()) Label(info, 15, mod = Modifier.padding(vertical = 8.dp))
+        if (!own) topic(doc.caption(".ma-hero__id h1,h1"), path)?.let { TopicControls(it) }
         if (own) Entry("Edit profile", icons.Edit) { v.go("Edit profile") }
         else
             Strip {
-                val followed =
-                    doc.visibleControl(
-                        "[data-unsubscribe-to=user][data-id=$id],.ma-hero .is-subscribed"
-                    )
-                Pill(if (followed) "Unsubscribe" else "Subscribe", !followed) {
-                    val operation = if (followed) "unsubscribe" else "subscribe"
-                    data.send(if (followed) "Unsubscribed" else "Subscribed") {
-                        mutate(path, operation, mapOf(operation + "_user_id" to id))
-                    }
-                }
+                WebsiteSubscription(data, doc)
                 Pill("Message", image = icons.MailOutline) {
                     v.go("Conversation", site("my/messages/$id/"))
                 }

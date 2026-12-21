@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
 
 @Composable
 fun Strip(body: @Composable RowScope.() -> Unit) {
@@ -133,10 +132,11 @@ fun Controls() {
             if (v.query.isNotBlank()) Pill(v.query) { v.go("Search") }
             v.includes.forEach { tag -> Pill("+$tag") { v.includes -= tag } }
             v.excludes.forEach { tag -> Pill("−$tag") { v.excludes -= tag } }
-            Pill("Save search", image = icons.BookmarkAdd) {
-                v.saveSearch()
-                v.go("Saved searches")
-            }
+            if (!v.privateSession)
+                Pill("Save search", image = icons.BookmarkAdd) {
+                    v.saveSearch()
+                    v.go("Saved searches")
+                }
         }
 }
 
@@ -254,32 +254,6 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 Entry(title, icons.Language) { v.openSite(site(path)) }
             }
         }
-        "Following" -> {
-            val following = v.ids("Following")
-            item {
-                Entry("Subscriptions", icons.People, "Rule34Video account") {
-                    v.go("Subscriptions")
-                }
-                Section("Artists and tags", "Find more") { v.go("Explore") }
-                if (following.isNotEmpty())
-                    Strip {
-                        following.forEach {
-                            Pill(it) { v.go(if (it in v.tags) "Tag" else "Creator", it) }
-                        }
-                    }
-            }
-            val found = batch
-            if (found.isEmpty())
-                item {
-                    NoItems(
-                        "Follow artists or tags to see matching videos here.",
-                        "Discover artists",
-                    ) {
-                        v.go("Artists")
-                    }
-                }
-            videos(found, false)
-        }
         "Tags",
         "Artists" -> {
             val tags = screen == "Tags"
@@ -310,7 +284,8 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 Label("${total} videos in your library", 14, Muted)
                 Strip {
                     Pill(
-                        if (key in v.ids("Following")) "Unfollow" else "Follow",
+                        if (key in v.ids("Following")) "Remove local follow"
+                        else "Follow local name",
                         key !in v.ids("Following"),
                     ) {
                         v.toggle("Following", key)
@@ -330,6 +305,25 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
         }
         "Library" -> {
             item {
+                Section("Rule34Video account")
+                when {
+                    v.restoring -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    v.privateSession ->
+                        Label("Account lists are hidden during private sessions.", 14, Muted)
+                    !v.signedIn ->
+                        Entry("Sign in", icons.Person, "Online favorites, playlists and history") {
+                            v.go("Sign in")
+                        }
+                    else ->
+                        Strip {
+                            Pill("Favorites") { v.go("Favorites") }
+                            Pill("Watch later") { v.go("Watch later online") }
+                            Pill("Playlists") { v.go("My playlists") }
+                            Pill("History") { v.go("Website history") }
+                            Pill("Subscriptions") { v.go("Subscriptions") }
+                        }
+                }
+                Section("On this device")
                 ResumeStrip()
                 Entry("Add a video or link", icons.AddCircleOutline) { v.dialog = Page("Add") }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Panel)
@@ -383,9 +377,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 ) {
                     v.go("Saved searches")
                 }
-                Entry("Account library", icons.Person, "Online favorites and playlists") {
-                    v.go("Account")
-                }
+                Entry("Account", icons.Person, "Profile and community") { v.go("Account") }
                 Entry("Website links", icons.Link) { v.go("Website links") }
                 Entry("Settings", icons.Settings) { v.go("Settings") }
             }
@@ -395,27 +387,7 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 item {
                     NoItems("Save a query or filters from Search.", "Search") { v.go("Search") }
                 }
-            items(v.ids("Searches")) { raw ->
-                val x = JSONObject(raw)
-                val include = x.getJSONArray("include").strings()
-                val exclude = x.getJSONArray("exclude").strings()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        Entry(
-                            x.getString("query").ifEmpty { "Tag search" },
-                            icons.Search,
-                            (include.map { "+$it" } + exclude.map { "−$it" }).joinToString(" "),
-                        ) {
-                            v.chooseSource(false)
-                            v.query = x.getString("query")
-                            v.includes = include.toSet()
-                            v.excludes = exclude.toSet()
-                            v.go("Search")
-                        }
-                    }
-                    Tool(icons.DeleteOutline, "Delete search") { v.toggle("Searches", raw) }
-                }
-            }
+            items(v.ids("Searches"), key = { it }) { raw -> SavedSearchRow(raw, v) }
         }
         "Settings" ->
             item {
@@ -444,7 +416,8 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 Preference("Loop video")
                 Section("Appearance")
                 Preference("OLED black")
-                Preference("Sample reels", "Illustrated slideshows stored in the app")
+                if (BuildConfig.DEBUG)
+                    Preference("Sample reels", "Illustrated slideshows stored in the app")
                 Section("About R34V")
                 Label(
                     "Independent Android client · ${BuildConfig.VERSION_NAME}\nFigtree by the Figtree Project Authors, SIL OFL 1.1. Public videos use the native Rule34Video source.",
@@ -467,11 +440,28 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 }
                 Preference("Watch history")
                 Preference("Secure screen", "Block screenshots and hide recent app previews")
+                val lock =
+                    LocalContext.current.getSystemService(android.app.KeyguardManager::class.java)
+                SwitchRow(
+                    "Require unlock",
+                    v.enabled("Require unlock"),
+                    "Use Android screen lock after hiding or leaving R34V.",
+                ) { on ->
+                    if (on && !lock.isDeviceSecure)
+                        db.app.note("Set up a screen lock in Android first.")
+                    else v.set("Require unlock", on)
+                }
                 Preference("Hide on background", "Stop playback and cover the screen when leaving")
                 Entry("Clear history", icons.DeleteSweep) { v.dialog = Page("Clear history") }
                 Primary("Quick hide") { v.hide() }
                 Section("Muted topics")
-                if (v.ids("Muted").isEmpty()) Label("No muted topics", 14, Muted)
+                v.topics("Blocked").forEach { t ->
+                    Entry(t.name, icons.Visibility, t.kind.label + " · Tap to unmute") {
+                        v.switchTopic(t, "Blocked")
+                    }
+                }
+                if (v.ids("Muted").isEmpty() && v.topics("Blocked").isEmpty())
+                    Label("No muted topics", 14, Muted)
                 v.ids("Muted").forEach { word ->
                     Entry(word, icons.Visibility, "Tap to unmute") { v.toggle("Muted", word) }
                 }

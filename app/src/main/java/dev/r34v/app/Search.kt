@@ -79,7 +79,7 @@ internal fun Suggestions(v: Library, submit: () -> Unit) {
             if (query.length >= 3) {
                 delay(370)
                 val array =
-                    v.member
+                    v.browser
                         .json(
                             site("search_ajax.php")
                                 .toHttpUrl()
@@ -95,7 +95,7 @@ internal fun Suggestions(v: Library, submit: () -> Unit) {
                         .distinct()
             } else if (query.isEmpty()) {
                 suggestions =
-                    v.member
+                    v.browser
                         .page(site())
                         .select(".search-cloud a")
                         .map { it.text().trim() }
@@ -155,7 +155,7 @@ internal fun SearchOptions(v: Library, submit: () -> Unit) {
                     .addQueryParameter("q", text.trim())
                     .addQueryParameter("id", "true")
                     .build()
-            val rows = v.member.json(url.toString()).getJSONArray("items")
+            val rows = v.browser.json(url.toString()).getJSONArray("items")
             matches =
                 (0 until minOf(8, rows.length())).mapNotNull {
                     val row = rows.getJSONObject(it)

@@ -27,12 +27,14 @@ class SiteFeed {
     var error by mutableStateOf("")
     var version by mutableIntStateOf(0)
     var tries by mutableIntStateOf(0)
+    var emptyPages by mutableIntStateOf(0)
 
     fun reset(url: String, order: String = "") {
         version++
         start = url
         sort = order
         rows.clear()
+        emptyPages = 0
         seen.clear()
         ids.clear()
         scroll = LazyListState()
@@ -55,7 +57,8 @@ class SiteFeed {
             val added = page.videos.filter { ids.add(it.id) }
             rows.addAll(added)
             v.refreshCovers(added)
-            next = page.next?.takeUnless { it in seen || added.isEmpty() }
+            emptyPages = if (added.isEmpty()) emptyPages + 1 else 0
+            next = page.next?.takeUnless { it in seen }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -192,6 +195,7 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
             item("sorts") {
                 Strip {
                     Tool(icons.Refresh, "Refresh videos") { feed.reset(feed.start, feed.sort) }
+                    if (search) SaveLiveSearch(v)
                     if (!search && !explore) {
                         if (feed.start != site()) Pill("Home") { feed.reset(site()) }
                         Pill("For you", personalized) { feed.reset(site("for-you/")) }
@@ -218,8 +222,7 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
             if (feed.rows.isNotEmpty()) item("batch") { BatchEntry(feed.rows) }
             items(feed.rows, key = { it.id }) { raw ->
                 val c = v.card(raw)
-                if (c.terms.none { it in v.ids("Muted") }) {
-                    CardVideo(c, live = true)
+                LiveCard(c) {
                     if (personalized && v.signedIn && !v.privateSession) Feedback(c, v, feed)
                 }
             }
@@ -233,6 +236,8 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
                             feed.tries++
                         }
                     }
+                    feed.next != null && feed.emptyPages >= 3 ->
+                        Primary("Continue loading") { feed.emptyPages = 0 }
                     feed.next != null ->
                         Box(
                             Modifier.fillMaxWidth().padding(26.dp),
@@ -260,7 +265,13 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
                             layout.totalItemsCount - 4
                 }
             }
-        if (!v.restoring && upcoming != null && feed.error.isEmpty() && closeToEnd)
+        if (
+            !v.restoring &&
+                upcoming != null &&
+                feed.error.isEmpty() &&
+                closeToEnd &&
+                feed.emptyPages < 3
+        )
             LaunchedEffect(version, upcoming, feed.tries) { feed.advance(upcoming, version, v) }
     }
 }

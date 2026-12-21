@@ -41,7 +41,7 @@ internal fun Wiki(url: String) {
     LaunchedEffect(url) {
         try {
             entry =
-                v.member.json(wikiAddress(url), site("tags/")).optJSONObject("entry")
+                v.browser.json(wikiAddress(url), site("tags/")).optJSONObject("entry")
                     ?: unsupported()
         } catch (e: CancellationException) {
             throw e
@@ -52,6 +52,7 @@ internal fun Wiki(url: String) {
     val info = entry
     if (info != null) {
         Section(info.optString("n"))
+        topic(info.optString("n"), url)?.let { TopicControls(it) }
         Label(
             listOf(info.optString("group_name"), info.optInt("v").toString() + " videos")
                 .filter { it.isNotBlank() }
@@ -122,7 +123,7 @@ internal fun CompareTags() {
                     .addQueryParameter("q", query.trim())
                     .addQueryParameter("id", "true")
                     .build()
-            val rows = v.member.json(url.toString()).getJSONArray("items")
+            val rows = v.browser.json(url.toString()).getJSONArray("items")
             results =
                 (0 until minOf(rows.length(), 8)).mapNotNull { i ->
                     val row = rows.getJSONObject(i)
@@ -176,7 +177,12 @@ internal fun IndexProfile(data: MemberLoad, doc: Document) {
     val url = data.page.key
     val v = data.v
     Column {
-        Label(doc.caption("h1.title,h1"), 20, bold = true)
+        val name = doc.caption("h1.title,h1")
+        Label(name, 20, bold = true)
+        topic(name, url)?.let {
+            TopicControls(it)
+            WebsiteSubscription(data, doc)
+        }
         val summary = doc.caption(".brand_inform,.artist-description")
         if (summary.isNotEmpty()) Label(summary.take(800), 14, Muted)
         if (data.page.screen == "Character") Wiki(url)

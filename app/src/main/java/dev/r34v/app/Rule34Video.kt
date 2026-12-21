@@ -29,6 +29,7 @@ data class VideoInfo(
     val title: String,
     val thumbnail: String = "",
     val credits: VideoCredits? = null,
+    val related: List<Clip> = emptyList(),
 ) {
     val streams
         get() = variants.filterNot { it.downloadOnly }
@@ -69,7 +70,10 @@ fun nextListing(current: String, candidate: String): String? {
     if (Regex("""/\d+/""").matches(to.encodedPath))
         to = to.newBuilder().encodedPath("/latest-updates" + to.encodedPath).build()
     fun family(u: HttpUrl) =
-        u.encodedPath.replace(Regex("""/\d+/?$"""), "/").trimEnd('/').ifEmpty { "/latest-updates" }
+        u.encodedPath
+            .replace(Regex("""(?<!/models)(?<!/tags)(?<!/categories)(?<!/search)/\d+/?$"""), "/")
+            .trimEnd('/')
+            .ifEmpty { "/latest-updates" }
     if (family(from) != family(to)) return null
     for (param in searchParameters) from.queryParameter(param)?.let {
         to = to.newBuilder().setQueryParameter(param, it).build()
@@ -234,7 +238,7 @@ object Rule34Video {
         return ""
     }
 
-    internal fun parseCards(doc: org.jsoup.nodes.Document): Map<String, Clip> {
+    internal fun parseCards(doc: org.jsoup.nodes.Element): Map<String, Clip> {
         val clips = linkedMapOf<String, Clip>()
         for (link in doc.select("a[href]")) {
             val url = link.absUrl("href").substringBefore('#').substringBefore('?')
@@ -340,6 +344,14 @@ object Rule34Video {
         )
     private val definitions = Regex("""["']?mediaDefinitions["']?\s*:\s*(?=\[)""")
 
+    internal fun relatedClips(doc: org.jsoup.nodes.Document): List<Clip> =
+        doc.select(
+                ".js-related-filter,.related-videos,#related_videos,[id^=list_videos_related],.video-related"
+            )
+            .flatMap { parseCards(it).values }
+            .filterNot { it.id == siteId(doc.location()) }
+            .distinctBy { it.id }
+
     fun parseVideo(address: String, html: String): VideoInfo {
         require(watchPage(address))
         val doc = Jsoup.parse(html, address)
@@ -418,12 +430,8 @@ object Rule34Video {
             throw SiteError(
                 "No supported video was found. Check your sign-in or access permissions."
             )
-        val tags =
-            doc.select("a[href*=/tags/]")
-                .map { it.text().trim() }
-                .filter { it.length in 1..70 }
-                .distinct()
-                .take(30)
+        val credits = parseCredits(doc)
+        val tags = credits?.tags.orEmpty().map { it.name }
         // Prefer the player configuration over a duplicate metadata URL for the same rendition.
         val choices =
             variants.values
@@ -438,7 +446,8 @@ object Rule34Video {
             tags,
             doc.selectFirst("h1")?.text().orEmpty().take(240),
             watchPoster(doc),
-            parseCredits(doc),
+            credits,
+            relatedClips(doc),
         )
     }
 }

@@ -121,6 +121,34 @@ class MemberTest {
         client.mutate(url, "vote_comment", mapOf("comment_id" to "18", "vote" to "1"))
         assertEquals("vote_comment", calls.last().fields()["action"])
         assertNull(calls.last().header("X-Playlist-CSRF"))
+        for ((path, type, id) in
+            listOf(
+                Triple("members/8/", "user", "8"),
+                Triple("models/a/", "model", "24"),
+                Triple("playlists/13/example/", "playlist", "13"),
+            )) {
+            for (action in listOf("subscribe", "unsubscribe")) {
+                val html =
+                    """<button data-$action-to="$type" data-id="$id"></button>
+                  <button class="hidden" data-unsubscribe-to="$type" data-id="2"></button>"""
+                val op = requireNotNull(subscriptionAction(org.jsoup.Jsoup.parse(html, site(path))))
+                client.mutate(site(path), op.action, mapOf(op.field to op.id))
+                val call = calls.last()
+                assertEquals(site(path), call.url.toString().substringBefore("?"))
+                assertEquals("POST", call.method)
+                assertEquals(action, call.fields()["action"])
+                assertEquals(id, call.fields()[action + "_" + type + "_id"])
+                assertNotNull(call.header("X-Playlist-CSRF"))
+            }
+        }
+        assertNull(
+            subscriptionAction(
+                org.jsoup.Jsoup.parse(
+                    """<a data-subscribe-to=user data-id=8></a>""",
+                    site("members/9/"),
+                )
+            )
+        )
     }
 
     @Test

@@ -92,6 +92,8 @@ class MainActivity : ComponentActivity() {
             val files by Downloads.get(this).transfers.collectAsStateWithLifecycle()
             val secure =
                 v.enabled("Secure screen") ||
+                    v.enabled("Require unlock") ||
+                    v.privateSession ||
                     v.page.screen in accessForms ||
                     v.page.screen in privateRoutes ||
                     v.page.screen == "Diagnostics"
@@ -141,7 +143,9 @@ class MainActivity : ComponentActivity() {
         if (
             !isChangingConfigurations &&
                 lib.accepted &&
-                lib.enabled("Hide on background") &&
+                (lib.enabled("Hide on background") ||
+                    lib.enabled("Require unlock") ||
+                    lib.privateSession) &&
                 !picking
         )
             lib.hide()
@@ -476,13 +480,9 @@ fun Welcome(exit: () -> Unit) {
             16,
             Muted,
         )
-        Label(
-            "Watch history starts off. The optional sample library uses nine illustrated, non-explicit reels with visible covers.",
-            15,
-            Muted,
-        )
+        Label("Watch history starts off. Artwork is hidden until you turn it on.", 15, Muted)
         Primary("I’m eligible · Browse Rule34Video") { v.accept(false, true) }
-        Primary("I’m eligible · Try sample reels", false) { v.accept(true) }
+        if (BuildConfig.DEBUG) Primary("I’m eligible · Try sample reels", false) { v.accept(true) }
         Primary("I’m eligible · Start empty", false) { v.accept(false) }
         TextButton(onClick = exit) { Label("Exit", 16, Tint, true) }
     }
@@ -498,7 +498,24 @@ fun Hidden() {
     ) {
         Icon(icons.VisibilityOff, null, Modifier.size(44.dp), tint = Muted)
         Spacer(Modifier.height(22.dp))
-        Primary("Show library") { v.hidden = false }
+        val context = LocalContext.current
+        val unlock =
+            androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                if (result.resultCode == android.app.Activity.RESULT_OK) v.hidden = false
+            }
+        val locked = v.enabled("Require unlock")
+        Primary(if (locked) "Unlock R34V" else "Show library") {
+            if (!locked) v.hidden = false
+            else {
+                val manager = context.getSystemService(android.app.KeyguardManager::class.java)
+                @Suppress("DEPRECATION")
+                val intent = manager.createConfirmDeviceCredentialIntent("Unlock R34V", null)
+                if (intent == null) context.note("Set up Android screen lock to unlock R34V.")
+                else unlock.launch(intent)
+            }
+        }
     }
 }
 
@@ -578,7 +595,11 @@ fun Root() {
             val explore = page.screen == "Explore"
             val canBrowse = explore || page.screen in listOf("Home", "Search")
             if (canBrowse) SourceBar(v)
-            if (page.screen == "Diagnostics") {
+            if (page.screen == "Following" || page.screen == "Manage follows") {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    if (page.screen == "Following") FollowingScreen(v) else ManageFollows(v)
+                }
+            } else if (page.screen == "Diagnostics") {
                 Box(Modifier.weight(1f)) { DiagnosticPanel() }
             } else if (page.screen == "Batch download") {
                 Box(Modifier.weight(1f)) { BatchScreen(v) }
@@ -588,7 +609,7 @@ fun Root() {
                 }
             } else if (page.screen in memberRoutes) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    key(page, v.member, v.signedIn) { MemberScreen(page) }
+                    key(page, v.member, v.signedIn, v.privateSession) { MemberScreen(page) }
                 }
             } else if (canBrowse && (if (explore) v.exploreOnline else v.online)) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -613,8 +634,6 @@ fun Root() {
                         "Home",
                         "Search" -> v.results()
                         "Explore" -> v.catalog
-                        "Following" ->
-                            v.catalog.filter { c -> c.terms.any { it in v.ids("Following") } }
                         "Creator",
                         "Tag" -> v.catalog.filter { page.key in it.terms }
                         else -> emptyList()

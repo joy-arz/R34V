@@ -15,7 +15,12 @@ import org.jsoup.nodes.Element
 
 data class Credit(val name: String, val url: String)
 
-data class VideoCredits(val artists: List<Credit> = emptyList(), val uploader: Credit? = null) {
+data class VideoCredits(
+    val artists: List<Credit> = emptyList(),
+    val uploader: Credit? = null,
+    val tags: List<Credit> = emptyList(),
+    val complete: Boolean = false,
+) {
     val names
         get() = artists.map { it.name } + listOfNotNull(uploader?.name)
 
@@ -30,6 +35,8 @@ data class VideoCredits(val artists: List<Credit> = emptyList(), val uploader: C
         return JSONObject()
             .put("artists", JSONArray(artists.map(::entry)))
             .put("uploader", uploader?.let(::entry))
+            .put("tags", JSONArray(tags.map(::entry)))
+            .put("complete", complete)
     }
 }
 
@@ -52,6 +59,17 @@ internal fun readCredits(obj: JSONObject?): VideoCredits? {
             artists.optJSONObject(i)?.let { read(it, true) }
         },
         obj.optJSONObject("uploader")?.let { read(it, false) },
+        obj.optJSONArray("tags")
+            ?.let { a ->
+                (0 until a.length()).mapNotNull { i ->
+                    a.optJSONObject(i)
+                        ?.let { tag -> topic(tag.optString("name"), tag.optString("url")) }
+                        ?.takeIf { it.kind == Kind.TAG }
+                        ?.let { Credit(it.name, it.url) }
+                }
+            }
+            .orEmpty(),
+        obj.optBoolean("complete"),
     )
 }
 
@@ -84,17 +102,36 @@ internal fun parseCredits(root: Element, card: Boolean = false): VideoCredits? {
             (card || root.selectFirst(".vp-credits,.vp-tags") == null)
     )
         return null
-    return VideoCredits(artists, uploader)
+    val tags =
+        if (card) emptyList()
+        else
+            root
+                .select(".vp-tags a[href*=/tags/], .video-info .tags a[href*=/tags/]")
+                .mapNotNull {
+                    topic(it.caption(".name").ifBlank { it.text() }, it.absUrl("href"))
+                        ?.takeIf { t -> t.kind == Kind.TAG }
+                        ?.let { t -> Credit(t.name, t.url) }
+                }
+                .distinctBy { it.url }
+    return VideoCredits(artists, uploader, tags, !card)
 }
 
 internal fun Clip.credited(value: VideoCredits?) =
     if (value == null || !watchPage(uri)) this
-    else copy(credits = value, author = value.artistNames)
+    else
+        copy(
+            credits = value,
+            author = value.artistNames,
+            tags =
+                if (tags.isEmpty() && value.complete && value.tags.isNotEmpty())
+                    value.tags.map { it.name }
+                else tags,
+        )
 
 @Composable
 internal fun LoadCredits(c: Clip) {
     val v = LocalLibrary.current
-    if (!watchPage(c.uri) || c.credits != null || v.restoring) return
+    if (!watchPage(c.uri) || c.credits?.complete == true || v.restoring) return
     LaunchedEffect(c.uri, v.privateSession, v.member) {
         delay(400)
         try {
@@ -117,7 +154,8 @@ internal fun CreditRows(c: Clip) {
     }
     @Composable
     fun row(person: Credit, artist: Boolean) {
-        val followed = person.name in v.ids("Following")
+        val target = topic(person.name, person.url) ?: return
+        val followed = v.topics().any { it.url == target.url }
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -135,15 +173,74 @@ internal fun CreditRows(c: Clip) {
                 Label(if (artist) "Artist" else "Uploader", 13, Muted)
                 Label(person.name, 16, Tint, true)
             }
-            Pill(if (followed) "Following" else "Follow", !followed) {
-                v.toggle("Following", person.name)
-            }
+            Pill(if (followed) "Unfollow" else "Follow", followed) { v.switchTopic(target) }
         }
     }
     if (credits.artists.isEmpty())
         Label("Artist not listed", 14, Muted, mod = Modifier.padding(vertical = 8.dp))
+    Label(
+        "Follows are saved on this device. Open an uploader’s profile to subscribe on the website.",
+        13,
+        Muted,
+    )
     credits.artists.forEach { row(it, true) }
     if (credits.uploader == null)
         Label("Uploader not listed", 14, Muted, mod = Modifier.padding(vertical = 8.dp))
     else row(credits.uploader, false)
+}
+
+@Composable
+internal fun LiveCard(
+    c: Clip,
+    compact: Boolean = false,
+    source: Topic? = null,
+    followingId: String? = null,
+    extra: @Composable () -> Unit = {},
+) {
+    val v = LocalLibrary.current
+    if (v.muted(c)) return
+    if (v.needsCheck(c)) {
+        var failed by remember(c.uri) { mutableStateOf(false) }
+        LaunchedEffect(c.uri, failed, v.privateSession) {
+            if (!failed) {
+                try {
+                    delay(180)
+                    v.loadCredits(c)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: java.io.IOException) {}
+                failed = !v.checkedMetadata(c)
+            }
+        }
+        if (failed) Pill("Hidden until filters can be checked · Retry") { failed = false }
+        else
+            Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    Modifier.size(24.dp),
+                    color = Red,
+                )
+            }
+        return
+    }
+    if (followingId != null)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val read = followingId in v.ids("Read following")
+            val title = source?.let { it.kind.label + " · " + it.name } ?: "Website subscriptions"
+            Label(
+                title,
+                14,
+                Tint,
+                true,
+                Modifier.weight(1f)
+                    .clickable(enabled = source != null) { source?.open(v) }
+                    .padding(vertical = 12.dp),
+                lines = 1,
+            )
+            if (!v.privateSession)
+                Pill(if (read) "Read" else "Mark read", read) {
+                    v.toggle("Read following", followingId)
+                }
+        }
+    CardVideo(c, compact, live = true)
+    extra()
 }

@@ -14,13 +14,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 
 internal class MemberLoad(val v: Library, val page: Page, val scope: CoroutineScope) {
-    val client = v.member
+    val client = v.browser
     val pages = mutableStateListOf<MemberPage>()
     var loading by mutableStateOf(false)
     var sending by mutableStateOf(false)
     var error by mutableStateOf("")
     var next by mutableStateOf<String?>(null)
     private val seen = mutableSetOf<String>()
+    var emptyPages by mutableIntStateOf(0)
     private var first = ""
     private var pending: Job? = null
     private val ctx: android.content.Context = v.getApplication()
@@ -30,6 +31,7 @@ internal class MemberLoad(val v: Library, val page: Page, val scope: CoroutineSc
         first = start
         pages.clear()
         seen.clear()
+        emptyPages = 0
         loading = false
         next = start
         advance()
@@ -74,14 +76,15 @@ internal class MemberLoad(val v: Library, val page: Page, val scope: CoroutineSc
                         )
                     v.refreshCovers(fresh.clips)
                     pages += fresh
-                    next =
-                        part.next?.takeUnless {
-                            it in seen ||
-                                (fresh.links.isEmpty() &&
-                                    fresh.clips.isEmpty() &&
-                                    fresh.comments.isEmpty() &&
-                                    fresh.paragraphs.isEmpty())
-                        }
+                    emptyPages =
+                        if (
+                            fresh.clips.isEmpty() &&
+                                fresh.comments.isEmpty() &&
+                                fresh.links.isEmpty()
+                        )
+                            emptyPages + 1
+                        else 0
+                    next = part.next?.takeUnless { it in seen }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: SignedOut) {
@@ -96,6 +99,10 @@ internal class MemberLoad(val v: Library, val page: Page, val scope: CoroutineSc
 
     fun send(success: String, back: Boolean = false, action: suspend MemberClient.() -> Unit) {
         if (sending) return
+        if (v.privateSession) {
+            ctx.note("Leave private mode to change your account.")
+            return
+        }
         if (!v.signedIn) {
             v.go("Sign in")
             return
@@ -130,6 +137,21 @@ internal fun MemberScreen(page: Page) {
         return
     }
     val screen = page.screen
+    if (
+        v.privateSession &&
+            (screen in privateRoutes ||
+                screen in accessForms ||
+                screen == "Account" ||
+                page.key.startsWith(site("my/")))
+    ) {
+        MemberColumn {
+            Section("Private session")
+            Label("Account information and actions are hidden.", 15, Muted)
+            Primary("Leave private mode") { v.privateMode(false) }
+            Entry("Settings", icons.Settings) { v.go("Settings") }
+        }
+        return
+    }
     when {
         screen == "Account" || screen in accessForms && v.signedIn -> {
             Account()
@@ -172,7 +194,7 @@ internal fun MemberScreen(page: Page) {
                 list.layoutInfo.totalItemsCount - 3
         }
     }
-    if (bottom && data.next != null && !data.loading && data.error.isBlank())
+    if (bottom && data.emptyPages < 3 && data.next != null && !data.loading && data.error.isBlank())
         LaunchedEffect(data.next) { data.advance() }
 
     Column(Modifier.widthIn(max = 680.dp).fillMaxSize().imePadding()) {
@@ -182,6 +204,18 @@ internal fun MemberScreen(page: Page) {
             state = list,
             contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp),
         ) {
+            if (screen == "Subscriptions")
+                item {
+                    Label(
+                        "Open a profile or playlist to manage subscriptions where available.",
+                        14,
+                        Muted,
+                    )
+                    Pill("Refresh subscriptions") {
+                        v.following.reset()
+                        data.refresh()
+                    }
+                }
             if (screen == "Community") item { CommunitySearch(data) }
             if (screen == "Tagging leaderboard")
                 item {
@@ -282,24 +316,20 @@ internal fun MemberScreen(page: Page) {
                     items(part.paragraphs) {
                         Label(it, 16, mod = Modifier.padding(vertical = 8.dp))
                     }
-                    items(
-                        part.clips.map(v::card).filter { c ->
-                            c.terms.none { it in v.ids("Muted") }
-                        },
-                        key = { "clip-" + it.id },
-                    ) { clip ->
-                        CardVideo(clip, true, live = true)
-                        if (screen == "My uploads")
-                            UploadOptions(data, part.document, clip.id.removePrefix("r34v-"))
-                        if (
-                            url.startsWith(site("my/")) &&
-                                screen in
-                                    setOf("Online playlist", "Favorites", "Watch later online")
-                        )
-                            Column {
-                                RemoveSave(data, clip)
-                                if (screen == "Online playlist") MoveClip(data, clip)
-                            }
+                    items(part.clips.map(v::card), key = { "clip-" + it.id }) { clip ->
+                        LiveCard(clip, true) {
+                            if (screen == "My uploads")
+                                UploadOptions(data, part.document, clip.id.removePrefix("r34v-"))
+                            if (
+                                url.startsWith(site("my/")) &&
+                                    screen in
+                                        setOf("Online playlist", "Favorites", "Watch later online")
+                            )
+                                Column {
+                                    RemoveSave(data, clip)
+                                    if (screen == "Online playlist") MoveClip(data, clip)
+                                }
+                        }
                     }
                 }
                 if (screen == "Conversation") item { MessageComposer(data, doc) }
@@ -341,6 +371,8 @@ internal fun MemberScreen(page: Page) {
                     }
                 }
             }
+            if (data.next != null && data.emptyPages >= 3)
+                item { Primary("Continue loading") { data.emptyPages = 0 } }
             if (data.loading)
                 item {
                     Box(

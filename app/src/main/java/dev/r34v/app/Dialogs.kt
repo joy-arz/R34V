@@ -380,7 +380,12 @@ fun Dialogs(page: Page) {
                                                     android.Manifest.permission.POST_NOTIFICATIONS
                                                 )
                                             v.keep(c.copy(thumbnail = cover))
-                                            db.start(c, choice.height, choice.url, v.signedIn)
+                                            db.start(
+                                                c,
+                                                choice.height,
+                                                choice.url,
+                                                v.signedIn && !v.privateSession,
+                                            )
                                             v.showPlayer = false
                                             v.go("Downloads")
                                         }

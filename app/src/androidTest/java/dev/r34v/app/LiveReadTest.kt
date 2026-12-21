@@ -96,6 +96,50 @@ class LiveReadTest {
         }
     }
 
+    @Test
+    fun liveFollowSources() {
+        assumeLive()
+        runBlocking {
+            val client = MemberClient()
+            val first = Rule34Video.list(site())
+            val doc =
+                first.videos.take(4).firstNotNullOfOrNull { video ->
+                    client.page(video.uri).takeIf {
+                        val credits = parseCredits(it)
+                        credits?.uploader != null &&
+                            credits.artists.isNotEmpty() &&
+                            credits.tags.isNotEmpty()
+                    }
+                } ?: error("No complete set of sources found")
+            val info = requireNotNull(parseCredits(doc))
+            val related = Rule34Video.relatedClips(doc)
+            assertTrue(related.isNotEmpty())
+            assertFalse(related.any { it.id == siteId(doc.location()) })
+            val targets =
+                listOf(info.artists.first(), requireNotNull(info.uploader), info.tags.first()).map {
+                    requireNotNull(topic(it.name, it.url))
+                }
+            val feed = FollowingFeed()
+            feed.start(targets, false)
+            suspend fun load(cursor: FeedCursor): FeedBatch {
+                val batch = followPage(cursor, client.page(cursor.url))
+                assertTrue(cursor.source?.kind?.label, batch.clips.isNotEmpty())
+                return batch
+            }
+            feed.advance(::load)
+            assertTrue(feed.error.isBlank())
+            val size = feed.rows.size
+            assertTrue(size > 0)
+            if (feed.pending) {
+                feed.advance(::load)
+                assertTrue(feed.error.isBlank())
+                assertTrue(feed.rows.size > size)
+            }
+            assertEquals(feed.rows.size, feed.rows.distinctBy { it.id }.size)
+            assertFalse(client.active)
+        }
+    }
+
     private fun assumeLive() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")
         SiteNetwork.init(InstrumentationRegistry.getInstrumentation().targetContext)

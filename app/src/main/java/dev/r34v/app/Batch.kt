@@ -70,7 +70,8 @@ internal fun BatchEntry(clips: List<Clip>) {
                     .filter {
                         it.id !in saved &&
                             (!it.site || watchPage(it.uri)) &&
-                            it.terms.none { term -> term in v.ids("Muted") }
+                            !v.muted(it) &&
+                            !v.needsCheck(it)
                     }
                     .distinctBy { it.id }
             v.go("Batch download")
@@ -118,7 +119,7 @@ internal fun BatchScreen(v: Library) {
             if (ids.isNotEmpty()) {
                 for (c in list.filter { it.id in ids }) {
                     v.keep(c)
-                    db.start(c, v.quality, memberOnly = v.signedIn)
+                    db.start(c, v.quality, memberOnly = v.signedIn && !v.privateSession)
                 }
                 v.batchClips = emptyList()
                 v.stack.removeAt(v.stack.lastIndex)

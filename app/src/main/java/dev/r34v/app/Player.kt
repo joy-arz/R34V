@@ -89,7 +89,7 @@ fun rememberPlayer(): ExoPlayer {
                         v.record(clip, player.duration, player.duration)
                         if (v.enabled("Autoplay queue")) {
                             val queue = v.clips("Queue")
-                            val index = queue.indexOf(clip)
+                            val index = queue.indexOfFirst { it.id == clip.id }
                             if (index >= 0) queue.getOrNull(index + 1)?.let { v.play(it) }
                         }
                     }
@@ -101,7 +101,7 @@ fun rememberPlayer(): ExoPlayer {
             if (
                 clip != null &&
                     player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM) &&
-                    (clip.sample || clip in v.userClips)
+                    (clip.sample || v.userClips.any { it.id == clip.id })
             )
                 v.record(clip, player.currentPosition, player.duration)
         }
@@ -298,7 +298,11 @@ fun Watch(c: Clip, player: ExoPlayer) {
                             }
                         }
                     Strip {
-                        Pill(if (saved) "Saved" else "Save", saved, icons.BookmarkBorder) {
+                        Pill(
+                            if (saved) "Saved on device" else "Save on device",
+                            saved,
+                            icons.BookmarkBorder,
+                        ) {
                             v.dialog = Page("Save", c.id)
                         }
                         Pill("Download", image = icons.Download) {
@@ -325,12 +329,25 @@ fun Watch(c: Clip, player: ExoPlayer) {
                     item {
                         Label("Tags", 18, bold = true)
                         Strip {
-                            c.tags.forEach { t ->
-                                Pill(t) {
-                                    v.showPlayer = false
-                                    v.go("Tag", t)
+                            (c.credits?.tags.orEmpty().map { it.name } + c.tags)
+                                .distinct()
+                                .forEach { t ->
+                                    Pill(t) {
+                                        v.showPlayer = false
+                                        if (watchPage(c.uri)) {
+                                            val url =
+                                                c.credits?.tags?.firstOrNull { it.name == t }?.url
+                                            if (url != null) v.go("Tag details", url)
+                                            else {
+                                                v.chooseSource(true)
+                                                v.onlineQuery = t
+                                                v.onlineFilter = SearchFilters()
+                                                v.searchFeed.reset(liveSearch(t))
+                                                v.go("Search")
+                                            }
+                                        } else v.go("Tag", t)
+                                    }
                                 }
-                            }
                         }
                         Entry(
                             "Add to queue",
@@ -345,17 +362,7 @@ fun Watch(c: Clip, player: ExoPlayer) {
                     val items =
                         if (section == "Queue") v.clips("Queue")
                         else if (c.site)
-                            (when (v.page.screen) {
-                                    "Search" -> v.searchFeed
-                                    "Explore" -> v.exploreFeed
-                                    else -> v.homeFeed
-                                })
-                                .rows
-                                .map(v::card)
-                                .filter {
-                                    it.id != c.id &&
-                                        it.terms.none { term -> term in v.ids("Muted") }
-                                }
+                            v.playingInfo?.related.orEmpty().map(v::card).filterNot(v::muted)
                         else
                             v.catalog
                                 .filter { it != c && !it.site }
@@ -371,9 +378,22 @@ fun Watch(c: Clip, player: ExoPlayer) {
                                 v.go("Queue")
                             }
                         }
-                    if (items.isEmpty()) item { Label("No videos here yet.", 15, Muted) }
+                    if (items.isEmpty())
+                        item {
+                            if (c.site && section != "Queue")
+                                Entry(
+                                    "Load related videos",
+                                    icons.Refresh,
+                                    "From this video’s page",
+                                ) {
+                                    v.showPlayer = false
+                                    v.go("Related videos", c.uri)
+                                }
+                            else Label("No videos here yet.", 15, Muted)
+                        }
                     items(items, key = { it.id }) {
-                        CardVideo(it, true, live = section != "Queue" && c.site)
+                        if (section != "Queue" && c.site) LiveCard(it, true)
+                        else CardVideo(it, true)
                     }
                 }
             }
