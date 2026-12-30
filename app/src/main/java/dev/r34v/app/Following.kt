@@ -16,7 +16,7 @@ internal enum class Kind(val label: String, val route: String) {
     ARTIST("Artist", "Artist"),
     MEMBER("Uploader", "Member"),
     TAG("Tag", "Tag details"),
-    CATEGORY("Category", ""),
+    CATEGORY("Category", "Category"),
     PLAYLIST("Playlist", "Online playlist"),
 }
 
@@ -78,7 +78,9 @@ internal fun Clip.matchesSource(t: Topic): Boolean =
     }
 
 internal fun Library.muted(c: Clip) =
-    c.terms.any { it in ids("Muted") } || topics("Blocked").any(c::matchesSource)
+    (siteId(c.uri) in ids("Hidden videos")) ||
+        c.terms.any { it in ids("Muted") } ||
+        topics("Blocked").any(c::matchesSource)
 
 internal fun Library.needsCheck(c: Clip) =
     watchPage(c.uri) &&
@@ -177,6 +179,8 @@ internal enum class ScopeFilter(val title: String) {
 internal class FollowingFeed {
     val rows = mutableStateListOf<Clip>()
     val sources = mutableStateMapOf<String, Topic>()
+    val matches = mutableStateMapOf<String, List<Topic>>()
+    var only by mutableStateOf<Topic?>(null)
     val subscriptions = mutableStateMapOf<String, Topic>()
     private val cursors = ArrayDeque<FeedCursor>()
     private val seen = mutableSetOf<String>()
@@ -199,6 +203,8 @@ internal class FollowingFeed {
         filter = mode
         rows.clear()
         sources.clear()
+        matches.clear()
+        only = null
         subscriptions.clear()
         seen.clear()
         ids.clear()
@@ -215,6 +221,12 @@ internal class FollowingFeed {
 
     fun start(device: List<Topic>, account: Boolean) {
         if (started || filter == ScopeFilter.SAVED) return
+        only?.let {
+            cursors.add(FeedCursor(it.feedUrl, it))
+            started = true
+            pending = true
+            return
+        }
         if (account && filter != ScopeFilter.DEVICE)
             cursors.add(FeedCursor(site("my/subscriptions/")))
         if (filter != ScopeFilter.ACCOUNT)
@@ -278,10 +290,22 @@ internal class FollowingFeed {
         for (i in 0 until (pages.maxOfOrNull { it.second.clips.size } ?: 0)) {
             for ((c, page) in pages) {
                 val video = page.clips.getOrNull(i) ?: continue
+                c.source?.let { source ->
+                    val known = matches[video.id].orEmpty()
+                    if (known.none { it.url == source.url }) matches[video.id] = known + source
+                    sources.putIfAbsent(video.id, source)
+                }
                 if (ids.add(video.id)) {
                     rows.add(video)
                     c.source?.let { sources[video.id] = it }
                 }
+            }
+        }
+        if (rows.size > before) {
+            val ordered = rows.sortedByDescending { it.published }
+            if (ordered != rows) {
+                rows.clear()
+                rows.addAll(ordered)
             }
         }
         emptyRounds = if (before == rows.size) emptyRounds + 1 else 0
@@ -352,8 +376,29 @@ internal fun FollowingScreen(v: Library) {
     ) {
         item("controls") {
             Strip {
-                Tool(icons.Refresh, "Refresh following") { feed.reset() }
-                ScopeFilter.entries.forEach { f -> Pill(f.title, mode == f) { feed.reset(f) } }
+                Tool(icons.Refresh, "Refresh following") {
+                    val selected = feed.only
+                    feed.reset()
+                    feed.only = selected
+                }
+                val choices =
+                    ScopeFilter.entries.associate { it.name to it.title } +
+                        (sources + feed.subscriptions.values + listOfNotNull(feed.only))
+                            .filterNot { it.url in blocked }
+                            .associate { it.url to it.kind.label + " · " + it.name }
+                val selected = feed.only?.url ?: mode.name
+                Choice(choices[selected]?.take(30) ?: mode.title, selected, choices) { key ->
+                    val scope = ScopeFilter.entries.find { it.name == key }
+                    val source =
+                        (sources + feed.subscriptions.values + listOfNotNull(feed.only)).find {
+                            it.url == key
+                        }
+                    val known =
+                        if (source != null && account) feed.subscriptions.toMap() else emptyMap()
+                    feed.reset(scope ?: ScopeFilter.ALL)
+                    feed.subscriptions.putAll(known)
+                    feed.only = source
+                }
                 if (!saved && !v.privateSession)
                     Pill("Unread only", unread) {
                         feed.unreadOnly = !unread
@@ -361,12 +406,18 @@ internal fun FollowingScreen(v: Library) {
                     }
             }
             Section(
-                if (saved) "On this device" else if (unread) "Unread videos" else "Latest videos",
+                if (saved) "On this device"
+                else if (unread) "Unread videos"
+                else if (feed.rows.any { it.published == 0L }) "Recent videos" else "Latest videos",
                 "Manage",
             ) {
                 v.go("Manage follows")
             }
-            if (!saved && mode != ScopeFilter.DEVICE && !account && !v.restoring) {
+            if (
+                !account &&
+                    !v.restoring &&
+                    (mode == ScopeFilter.ACCOUNT || (mode == ScopeFilter.ALL && sources.isEmpty()))
+            ) {
                 if (v.privateSession)
                     Label("Website subscriptions are hidden in private mode.", 14, Muted)
                 else

@@ -58,7 +58,7 @@ internal fun DownloadFolder() {
 }
 
 @Composable
-internal fun BatchEntry(clips: List<Clip>) {
+internal fun BatchEntry(clips: List<Clip>, compact: Boolean = false) {
     val v = LocalLibrary.current
     val saved = LocalTransfers.current
     if (clips.none { it.id !in saved && (it.site && watchPage(it.uri) || !it.site) }) return
@@ -77,8 +77,11 @@ internal fun BatchEntry(clips: List<Clip>) {
             v.go("Batch download")
         }
     ) {
-        Icon(icons.Download, null)
-        Text("  Select videos to download")
+        Icon(
+            if (compact) icons.Checklist else icons.Download,
+            if (compact) "Select videos to download" else null,
+        )
+        if (!compact) Text("  Select videos to download")
     }
 }
 
@@ -119,7 +122,12 @@ internal fun BatchScreen(v: Library) {
             if (ids.isNotEmpty()) {
                 for (c in list.filter { it.id in ids }) {
                     v.keep(c)
-                    db.start(c, v.quality, memberOnly = v.signedIn && !v.privateSession)
+                    db.start(
+                        c,
+                        v.quality,
+                        memberOnly = c.site && v.signedIn && !v.privateSession,
+                        owner = v.member.owner,
+                    )
                 }
                 v.batchClips = emptyList()
                 v.stack.removeAt(v.stack.lastIndex)

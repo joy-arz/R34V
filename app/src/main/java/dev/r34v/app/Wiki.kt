@@ -186,8 +186,16 @@ internal fun IndexProfile(data: MemberLoad, doc: Document) {
         val summary = doc.caption(".brand_inform,.artist-description")
         if (summary.isNotEmpty()) Label(summary.take(800), 14, Muted)
         if (data.page.screen == "Character") Wiki(url)
-        else Entry("All videos", icons.PlayArrow) { v.openLive(url) }
-        Section("Browse by")
+        if (data.page.screen == "Category") {
+            val related =
+                doc.select(
+                        ".brand_inform a[href*=/categories/],.category-info a[href*=/categories/],.related-categories a[href]"
+                    )
+                    .mapNotNull { topic(it.text(), it.absUrl("href")) }
+                    .filter { it.kind == Kind.CATEGORY && it.url != url }
+                    .distinctBy { it.url }
+            if (related.isNotEmpty()) Strip { related.forEach { t -> Pill(t.name) { t.open(v) } } }
+        }
         Strip {
             doc.select(".fs-sortlinks a[data-sort]")
                 .distinctBy { it.attr("data-sort") }

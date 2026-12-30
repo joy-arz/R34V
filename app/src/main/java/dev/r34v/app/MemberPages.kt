@@ -82,6 +82,7 @@ internal val memberRoutes =
             "Related videos",
             "Tag details",
             "Artist",
+            "Category",
             "Character",
             "Upload video",
             "Edit upload",
@@ -144,13 +145,17 @@ internal fun Document.nextMemberPage(screen: String): String? {
         val offset = selectFirst("[data-twt-more=popular]")?.attr("data-twt-offset")?.toIntOrNull()
         if (offset != null && offset > 0) return tagsUrl(offset)
     }
-    if (screen == "Artist") {
+    if (screen in setOf("Artist", "Character", "Category")) {
         return select(".pagination .next a[href], a[rel*=next], .fs-pager a[rel=next]")
             .firstNotNullOfOrNull { nextListing(location(), it.absUrl("href")) }
     }
-    if (screen == "Top artists") {
+    if (screen == "Top artists" || screen == "Categories") {
         val params =
-            selectFirst(".next a[data-block-id=list_models_models_list]")
+            selectFirst(
+                    if (screen == "Categories")
+                        ".next a[data-block-id=list_categories_categories_list]"
+                    else ".next a[data-block-id=list_models_models_list]"
+                )
                 ?.attr("data-parameters")
                 .orEmpty()
         val page =
@@ -159,18 +164,29 @@ internal fun Document.nextMemberPage(screen: String): String? {
                 .firstOrNull { it.startsWith("from:") }
                 ?.substringAfter(':')
                 ?.toIntOrNull()
-        if (page != null && page > 1)
-            return site(
-                "top-model/?mode=async&function=get_block&block_id=list_models_models_list&sort_by=model_viewed&from=$page"
+        if (page != null && page > 1) {
+            fun param(k: String) =
+                params
+                    .split(';')
+                    .firstOrNull { it.startsWith(k + ":") }
+                    ?.substringAfter(':')
+                    ?.takeIf { it.isNotBlank() } ?: base.queryParameter(k)
+            val artists = screen == "Top artists"
+            return directoryUrl(
+                artists,
+                param("section").orEmpty(),
+                param("sort_by") ?: if (artists) "model_viewed" else "avg_videos_rating",
+                page,
             )
+        }
     }
     val selector =
         when (screen) {
             "Top characters" -> ".cs-more__a[href]"
             "Comments" -> ".comments-block a[rel*=next],.comments-block .next a[href]"
-            "Related videos",
+            "Related videos" ->
+                ".js-related-filter .next a[href],.js-related-filter a[rel=next],.related-videos a[rel=next],#related_videos .next a[href]"
             "Tag details",
-            "Character",
             "Upload video",
             "Edit upload",
             "Activity",
@@ -199,7 +215,7 @@ internal fun Document.nextMemberPage(screen: String): String? {
             url.queryParameterNames.any {
                 !it.matches(
                     Regex(
-                        "(from[_a-z]*|page|view|q|sort|sort_by|letter|search|mode|block_id|function)"
+                        "(from[_a-z]*|page|view|q|sort|sort_by|by|period|letter|search|mode|block_id|function)"
                     )
                 )
             }
@@ -212,7 +228,12 @@ internal fun Document.nextMemberPage(screen: String): String? {
             }
         )
             continue
-        return url.toString()
+        val next = url.newBuilder()
+        if (screen == "Top characters")
+            for (k in listOf("by", "sort", "period", "view")) base.queryParameter(k)?.let {
+                next.setQueryParameter(k, it)
+            }
+        return next.build().toString()
     }
     return null
 }
@@ -245,7 +266,7 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
     when (screen) {
         "Community" ->
             collect(
-                ".cp-cr__n a,.cp-pr__n a,.cp-li__n a",
+                ".cp-cr__n a,.cp-pr__n a,.cp-li__n a,a.cp-cr__n,a.cp-pr__n,a.cp-li__n",
                 setOf("Member"),
                 ".cp-cr,.cp-pr,.cp-li",
                 ".cp-st,.cp-li__s",
@@ -313,7 +334,7 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
                         a?.absUrl("href")
                             ?.takeIf { url -> routeOf(url)?.screen == "Member" }
                             .orEmpty()
-                    val text = it.caption(".coment-text,.comment-text")
+                    val text = it.caption(".coment-text,.comment-text,.comment-body")
                     val id = it.attr("data-comment-id").toLongOrNull() ?: return@mapNotNull null
                     if (text.isBlank()) return@mapNotNull null
                     Comment(
@@ -325,7 +346,10 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
                         listOf("data-parent-id", "data-reply-to", "data-parent-comment-id")
                             .map { key -> it.attr(key) }
                             .firstOrNull { value -> (value.toLongOrNull() ?: 0) > 0 }
-                            .orEmpty(),
+                            ?: it.parent()
+                                ?.closest("[data-comment-id]")
+                                ?.attr("data-comment-id")
+                                .orEmpty(),
                     )
                 }
                 .distinctBy { it.id }
@@ -333,6 +357,7 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
         when (screen) {
             in videoLists,
             "Artist",
+            "Category",
             "Character" ->
                 Rule34Video.parseCards(doc).values.filter { it.id != siteId(doc.location()) }
             "Related videos" -> Rule34Video.relatedClips(doc)
@@ -340,7 +365,8 @@ internal fun parseMemberPage(doc: Document, screen: String): MemberPage {
         }
     return MemberPage(
         if (
-            screen in directories ||
+            (screen in directories &&
+                screen !in setOf("Categories", "Top characters", "Top artists")) ||
                 screen in videoLists &&
                     screen !in
                         setOf("Online playlist", "My uploads", "Member videos", "Member favorites")

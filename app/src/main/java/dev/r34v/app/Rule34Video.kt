@@ -30,6 +30,7 @@ data class VideoInfo(
     val thumbnail: String = "",
     val credits: VideoCredits? = null,
     val related: List<Clip> = emptyList(),
+    val details: VideoDetails = VideoDetails(),
 ) {
     val streams
         get() = variants.filterNot { it.downloadOnly }
@@ -134,6 +135,10 @@ object Rule34Video {
                                     if (r.code == 429)
                                         throw SiteError(
                                             "Request limit reached. Please try again later."
+                                        )
+                                    if (r.code == 404 || r.code == 410)
+                                        throw SiteError(
+                                            "This item was removed or is no longer available."
                                         )
                                     if (!r.isSuccessful)
                                         throw SiteError("Rule34Video returned HTTP " + r.code + ".")
@@ -271,11 +276,18 @@ object Rule34Video {
                 )
             val views =
                 card
-                    .selectFirst(".video-views-count,.views:not(.video-comments-count)")
+                    .selectFirst(
+                        ".video-views-count,.views:not(.video-comments-count),.ma-v__m > span:first-child"
+                    )
                     ?.text()
                     .orEmpty()
                     .trim()
-            val date = card.selectFirst(".added,time,.date")?.text().orEmpty().trim()
+            val date =
+                card
+                    .selectFirst(".added,time,.date,.ma-v__m > span:nth-child(2)")
+                    ?.text()
+                    .orEmpty()
+                    .trim()
             val rating = card.selectFirst(".rating")?.text().orEmpty().trim()
             val stats =
                 listOf(
@@ -298,6 +310,7 @@ object Rule34Video {
                         seconds = duration,
                         thumbnail = thumb,
                         metadata = stats,
+                        published = card.posted(),
                         credits = credits,
                     )
         }
@@ -448,6 +461,7 @@ object Rule34Video {
             watchPoster(doc),
             credits,
             relatedClips(doc),
+            doc.details(),
         )
     }
 }

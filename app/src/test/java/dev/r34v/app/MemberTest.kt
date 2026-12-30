@@ -152,6 +152,58 @@ class MemberTest {
     }
 
     @Test
+    fun verifiedChangesAndMismatch() = runBlocking {
+        var subscribed = false
+        var favorite = false
+        var ignore = false
+        val client =
+            MemberClient(
+                builder { req ->
+                    when (req.url.encodedPath) {
+                        "/login/" -> if (req.method == "GET") login else ok
+                        "/my/" -> """<a href="/logout/">out</a>"""
+                        "/playlist_security.php" -> """{"csrf_token":"""" + "a".repeat(64) + "\"}"
+                        else ->
+                            if (req.method == "POST") {
+                                if (!ignore)
+                                    when (req.fields()["action"]) {
+                                        "subscribe" -> subscribed = true
+                                        "unsubscribe" -> subscribed = false
+                                        "add_to_favourites" -> favorite = true
+                                        "delete_from_favourites" -> favorite = false
+                                    }
+                                ok
+                            } else if (req.url.encodedPath.startsWith("/members/"))
+                                """<a data-${if(subscribed)"unsubscribe" else "subscribe"}-to=user data-id=8>Member</a>"""
+                            else """<a id="${if(favorite)"delete" else "add"}_fav_0"></a>"""
+                    }
+                },
+                Store(),
+            )
+        client.access(
+            "Sign in",
+            client.page(site("login/")).actionForm("login")!!,
+            mapOf("username" to "test", "pass" to "local"),
+        )
+        val member = site("members/8/")
+        repeat(2) {
+            client.changeSubscription(member, subscriptionAction(client.page(member))!!)
+            assertEquals(it == 0, subscribed)
+        }
+        val url = site("video/7/example/")
+        assertEquals(true, client.updateSave(url, "0", false).favorite)
+        assertEquals(false, client.updateSave(url, "0", true).favorite)
+        ignore = true
+        assertTrue(runCatching { client.updateSave(url, "0", false) }.isFailure)
+        assertTrue(
+            runCatching {
+                    client.changeSubscription(member, subscriptionAction(client.page(member))!!)
+                }
+                .isFailure
+        )
+    }
+
+    @Test
     fun rejectsForeignFormsAndUnconfirmedSessions() = runBlocking {
         var count = 0
         val store = Store()

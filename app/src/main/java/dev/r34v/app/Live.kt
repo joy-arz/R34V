@@ -1,7 +1,9 @@
 package dev.r34v.app
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.rounded.*
@@ -15,6 +17,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class SiteFeed {
     val rows = mutableStateListOf<Clip>()
@@ -61,6 +64,8 @@ class SiteFeed {
             next = page.next?.takeUnless { it in seen }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SignedOut) {
+            if (expected == version && v.signedIn && !v.privateSession) v.clearSession()
         } catch (e: Exception) {
             if (expected == version) error = sourceMessage(e)
         }
@@ -70,7 +75,7 @@ class SiteFeed {
 @Composable
 fun SourceBar(v: Library) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -81,8 +86,31 @@ fun SourceBar(v: Library) {
         }
         Pill("Rule34Video", online) { choose(true) }
         Pill("My videos", !online) { choose(false) }
-        Spacer(Modifier.weight(1f))
-        Tool(icons.Download, "Downloads") { v.go("Downloads") }
+        if (v.page.screen == "Home" && online) {
+            val feed = v.homeFeed
+            val personalized = feed.start.startsWith(site("for-you/"))
+            val short = feed.start.contains("duration_to=60")
+            val label =
+                when {
+                    personalized -> "For you"
+                    short -> "Short loops"
+                    feed.start.substringBefore("?") == site() -> "Home"
+                    else -> "Browse"
+                }
+            Choice(
+                label,
+                label,
+                mapOf("Home" to "Home", "For you" to "For you", "Short loops" to "Short loops"),
+            ) {
+                feed.reset(
+                    when (it) {
+                        "For you" -> site("for-you/")
+                        "Short loops" -> site("latest-updates/?duration_to=60")
+                        else -> site()
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -94,9 +122,13 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
     val version = feed.version
     val showResults = !search || feed.start != site()
     var filters by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf(search && !showResults) }
+    var editing by remember(v.searchRequest) { mutableStateOf(search && !showResults) }
     val personalized = feed.start.startsWith(site("for-you/"))
     fun submit() {
+        if (v.entity.isNotEmpty() && search) {
+            focus.clearFocus()
+            return
+        }
         if (v.onlineQuery.isBlank() && v.onlineFilter == SearchFilters()) return
         filters = false
         editing = false
@@ -128,6 +160,7 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
                             if (v.onlineFilter == SearchFilters()) Paper else Tint,
                         ) {
                             focus.clearFocus()
+                            v.entity = ""
                             filters = !filters
                             editing = false
                         }
@@ -135,7 +168,29 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
                     }
                 },
             )
-            LaunchedEffect(Unit) { if (!showResults) request.requestFocus() }
+            LaunchedEffect(Unit) {
+                if (!showResults || v.entity.isNotEmpty()) request.requestFocus()
+            }
+            if (!filters)
+                Strip {
+                    for ((kind, label) in
+                        mapOf(
+                            "" to "Videos",
+                            "model" to "Artists",
+                            "tag" to "Tags",
+                            "member" to "Uploaders",
+                            "cat" to "Categories",
+                        )) {
+                        Pill(label, v.entity == kind) {
+                            v.entity = kind
+                            if (kind.isEmpty() && v.onlineQuery.isNotBlank()) submit()
+                        }
+                    }
+                }
+            if (v.entity.isNotEmpty()) {
+                EntityResults(v)
+                return@Column
+            }
         }
         if (search && filters) {
             SearchOptions(v) { submit() }
@@ -195,18 +250,22 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
             item("sorts") {
                 Strip {
                     Tool(icons.Refresh, "Refresh videos") { feed.reset(feed.start, feed.sort) }
-                    if (search) SaveLiveSearch(v)
-                    if (!search && !explore) {
-                        if (feed.start != site()) Pill("Home") { feed.reset(site()) }
-                        Pill("For you", personalized) { feed.reset(site("for-you/")) }
-                        Pill("Short loops", feed.start.contains("duration_to=60")) {
-                            feed.reset(site("latest-updates/?duration_to=60"))
+                    if (feed.rows.isNotEmpty()) BatchEntry(feed.rows, true)
+                    if (!personalized) {
+                        val kind = feed.start.toHttpUrl().queryParameter("flag1").orEmpty()
+                        Choice(contentTypes[kind] ?: "Type", kind, contentTypes) { t ->
+                            if (search) v.onlineFilter = v.onlineFilter.copy(type = t)
+                            feed.reset(typedUrl(feed.start, t), feed.sort)
                         }
                     }
-                    if (!personalized)
-                        sorts.forEach { (title, order) ->
-                            Pill(title, feed.sort == order) { feed.reset(feed.start, order) }
+
+                    if (!personalized) {
+                        val orders = sorts.associate { it.second to it.first }
+                        Choice(orders[feed.sort] ?: "Sort", feed.sort, orders) {
+                            feed.reset(feed.start, it)
                         }
+                        if (search) SaveLiveSearch(v)
+                    }
                 }
             }
             if (personalized)
@@ -219,7 +278,7 @@ fun NativeFeed(v: Library, search: Boolean, explore: Boolean = false) {
                         )
                     else Label("Your recommendations", 16, bold = true)
                 }
-            if (feed.rows.isNotEmpty()) item("batch") { BatchEntry(feed.rows) }
+
             items(feed.rows, key = { it.id }) { raw ->
                 val c = v.card(raw)
                 LiveCard(c) {
@@ -291,6 +350,7 @@ fun SiteAction(c: Clip, download: Boolean, save: (Variant, String) -> Unit) {
                 info
                     ?: if (v.signedIn && !v.privateSession) {
                         val doc = v.member.page(c.uri)
+                        v.saves[c.uri] = doc.webSaves()
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                             Rule34Video.parseVideo(c.uri, doc.outerHtml())
                         }

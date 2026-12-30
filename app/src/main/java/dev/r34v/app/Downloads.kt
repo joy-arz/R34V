@@ -42,7 +42,10 @@ data class Transfer(
     val folder: String = "",
     val destination: String = "",
     val memberOnly: Boolean = false,
+    val owner: String = "",
 ) {
+    fun allowedFor(current: String) = !memberOnly || (owner.isNotEmpty() && owner == current)
+
     fun encode() =
         JSONObject()
             .put("q", quality)
@@ -56,6 +59,7 @@ data class Transfer(
             .put("folder", folder)
             .put("destination", destination)
             .put("memberOnly", memberOnly)
+            .put("owner", owner)
             .toString()
 
     companion object {
@@ -74,6 +78,7 @@ data class Transfer(
                     optString("folder"),
                     optString("destination"),
                     optBoolean("memberOnly"),
+                    optString("owner"),
                 )
             }
     }
@@ -124,7 +129,13 @@ class Downloads private constructor(val app: Context) {
     }
 
     @Synchronized
-    fun start(c: Clip, quality: Int, offered: String = "", memberOnly: Boolean = false) {
+    fun start(
+        c: Clip,
+        quality: Int,
+        offered: String = "",
+        memberOnly: Boolean = false,
+        owner: String = "",
+    ) {
         val old = mutable.value[c.id]
         val address = offered.ifEmpty { old?.downloadUrl.orEmpty() }
         if (c.site) require(watchPage(c.uri) && (address.isEmpty() || siteMedia(address)))
@@ -155,6 +166,7 @@ class Downloads private constructor(val app: Context) {
                         Phase.Queued,
                         folder = settings.getString("downloadTree", "").orEmpty(),
                         memberOnly = memberOnly,
+                        owner = if (memberOnly) owner else "",
                     ))
                 .copy(
                     work = job.id.toString(),
@@ -164,6 +176,15 @@ class Downloads private constructor(val app: Context) {
                 )
         )
         manager.enqueueUniqueWork("copy-" + c.id, ExistingWorkPolicy.REPLACE, job)
+    }
+
+    @Synchronized
+    fun pauseMembers() {
+        mutable.value.values
+            .filter {
+                it.memberOnly && it.phase in listOf(Phase.Running, Phase.Queued, Phase.Waiting)
+            }
+            .forEach { pause(it.key) }
     }
 
     @Synchronized
@@ -285,6 +306,13 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         withContext(Dispatchers.IO) {
             try {
                 val x = db.active(key, task) ?: return@withContext Result.success()
+                if (x.memberOnly) {
+                    val vault = EncryptedSession(ctx)
+                    if (x.owner.isBlank())
+                        throw Limit("Older private download. Remove this transfer and start again.")
+                    if (vault.read().isEmpty() || !x.allowedFor(vault.owner))
+                        throw Limit("Sign in to the original account to resume.")
+                }
                 SiteNetwork.init(ctx)
                 var source =
                     if (x.downloadUrl.isNotEmpty()) x.downloadUrl
@@ -348,10 +376,17 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             } catch (e: Exception) {
                 Diagnostics.record(Event.TRANSFER, e)
                 val retry =
-                    e is WaitForWifi || (e is IOException && e !is Limit && runAttemptCount < 3)
+                    e is WaitForWifi ||
+                        (e is IOException &&
+                            e !is Limit &&
+                            e !is SignedOut &&
+                            e !is SiteError &&
+                            runAttemptCount < 5)
                 val message =
                     when (e) {
                         is WaitForWifi -> "Waiting for Wi-Fi"
+                        is SignedOut -> "Session expired. Sign in and resume this transfer."
+                        is SiteError -> sourceMessage(e)
                         is Limit -> e.message!!
                         is SecurityException -> "Access expired. Select the file again."
                         else ->
@@ -418,6 +453,9 @@ class TransferWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             if (x.memberOnly) {
                 val store = EncryptedSession(ctx)
                 val cookies = store.read()
+                if (!x.allowedFor(store.owner))
+                    throw Limit("Sign in to the original account to refresh.")
+                if (db.active(key, task) == null) throw CancellationException()
                 val session =
                     MemberClient(
                         store =

@@ -24,6 +24,7 @@ internal data class SavedQuery(val term: String, val filters: SearchFilters, val
             .put("name", name.trim())
             .put("query", term)
             .put("sort", sort)
+            .put("type", filters.type)
             .put("duration", filters.duration)
             .put("hd", filters.hd)
             .put("age", filters.age)
@@ -51,6 +52,7 @@ internal data class SavedQuery(val term: String, val filters: SearchFilters, val
                             t.optBoolean("exclude"),
                         )
                     },
+                    x.optString("type").takeIf { it in contentTypes }.orEmpty(),
                 ),
                 x.optString("sort"),
             )
@@ -113,6 +115,7 @@ internal fun SavedSearchRow(raw: String, v: Library) {
                 v.chooseSource(live)
                 if (live) {
                     val q = SavedQuery.read(x)
+                    v.entity = ""
                     v.onlineQuery = q.term
                     v.onlineFilter = q.filters
                     v.searchFeed.reset(q.filters.address(q.term), q.sort)

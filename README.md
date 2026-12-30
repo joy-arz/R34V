@@ -13,18 +13,25 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Choose Rule34Video to browse online or My videos to use a local library. Home, Explore and Search have independent scrolling feeds. Open a video to select stream quality, read comments or save it. Downloads use app-private storage by default. Settings → Storage & network lets you choose a folder and a limit of 10, 25 or 50 GB or No Limit. External files can be visible outside R34V. Removing the download also deletes its exported copy. Only save media you have permission to keep.
 
+## Shortcuts
+
+- Tap a credited artist or uploader on a video card to browse their work. Use Search to go straight to artists, uploaders, tags or categories. Change video type beside the sort control.
+- In the player, use the action row for comments, download and share. Once playback has started, Share offers a link from the beginning or the current time. The receiving player must support timestamp links.
+- When signed in, use the heart or clock to change website favorites or Watch later. Open account playlists from the same row or under More on smaller screens. More also has bookmarks, the queue, playback settings and hide or report actions.
+- On supported website lists, use Play all, Shuffle or Queue directly. Copy to device saves links without downloading media. Keep the list open while copying additional pages. Muted items are excluded.
+
 ## Following
 
 - Tap Follow beside a credit, or Follow on device on an artist, uploader or tag page. Device follows load videos from the live site and stay on this device. The website action appears separately on supported profiles and public playlists when signed in.
-- Following → All interleaves pages from device follows and website subscriptions, removing duplicate video IDs. Choose one source group to browse it alone. Refresh to pick up changes from other devices. Failed sources can be retried separately.
-- Mark read and Unread only use local marks. Clear them from Manage or by clearing history. These marks are independent of the website and are hidden in private sessions.
+- Following → All combines device follows and website subscriptions. A video appears once with its matching sources. Loaded videos with a publication date are sorted newest first. Relative dates are approximate and undated entries follow. Use the filter to narrow the list to a group or individual source. Refresh to pick up changes from other devices. Failed sources can be retried separately.
+- Mark read and Unread only use local marks. Clear them from Manage. Clearing watch history leaves these marks intact. These marks are independent of the website and are hidden in private sessions.
 - Saved matches uses the local library. Older name-only follows stay here because the same name can belong to multiple artists, uploaders or tags. Visit the matching page and use Link old follow, or create a device follow and remove the old name in Manage.
 - The release build excludes sample videos. They are available in debug builds for offline testing.
 
 ## Accounts and privacy
 
 - Open Account to sign in, create an account, request a password reset or resend a confirmation email. Verification codes must be entered by the user.
-- Account saves and device lists are separate. Use Account saves on the player to change online favorites, watch later or playlist membership.
+- Account saves and device lists are separate. The app checks the site after changing a save. When the website session expires, sign back in and review the current state before retrying a change.
 - Sign-in requests go directly to the site. R34V requests a remembered session and stores cookies encrypted with an Android Keystore key in the app's no-backup directory. The app never saves the password.
 - Closing R34V keeps the session. The server can expire or revoke it. Sign out removes the local session and attempts to end the server session. Downloads and device lists remain.
 - Private sessions pause local history and hide account pages. Browsing uses guest requests. The website and network may still observe activity. Explicit saves, device follows and downloads persist. Requests for artwork and media use separate clients without the account cookie jar.
@@ -32,7 +39,7 @@ Choose Rule34Video to browse online or My videos to use a local library. Home, E
 
 ## Compatibility
 
-The client reads website markup and server-provided forms. Site changes, account permissions and extra verification may limit individual features. The account, publishing and review tools are experimental. Some controls appear only when a compatible form or role is available. An upload needs an accessible local file with a known length and a first-party upload endpoint. Stay on the form during the upload. Replies use mentions when the server has no thread field. Activity refreshes on demand.
+The client reads website markup and server-provided forms. Site changes, account permissions and extra verification may limit individual features. The account, publishing and review tools are experimental. Some controls appear only when a compatible form or role is available. An upload needs an accessible local file with a known length and a first-party upload endpoint. Stay on the form during the upload. Replies use mentions when the server has no thread field. Sorting applies to loaded comments. Hiding a comment is local. Delete and report require compatible site controls. Activity refreshes on demand.
 
 ## Playback and discovery
 
@@ -42,6 +49,7 @@ The client reads website markup and server-provided forms. Site changes, account
 - Saved website searches keep the query, filters and sort order on this device. Open Saved searches to rename, rerun or delete them. Search supports suggestions, included and excluded tags, categories and artists, duration, date and quality filters. Lists load more results as you scroll.
 - Related videos come from the current watch page. Open a tag in Details to see its entry and browse its live videos. Tap the video to show compact controls. Double-tap the left or right side to seek five seconds. Choose a preferred resolution in Storage & network.
 - Select videos from a feed or list for a batch download. Signed download links can be renewed from the original video page when the transfer is still authorized. The app needs room to stage a file even with No Limit selected.
+- Starting in 0.5.5, unfinished account downloads require the account that queued them. Remove and re-add any unfinished signed-in transfers from earlier versions, which have no stored owner. Completed downloads and guest transfers are unaffected.
 
 ## Connection and updates
 

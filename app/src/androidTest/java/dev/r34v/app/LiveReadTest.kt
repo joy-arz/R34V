@@ -140,6 +140,36 @@ class LiveReadTest {
         }
     }
 
+    @Test
+    fun liveDirectoriesAndFilters() {
+        assumeLive()
+        runBlocking {
+            val client = MemberClient()
+            val first = parseMemberPage(client.page(site("members/?q=blue")), "Community")
+            assertTrue("Member results", first.links.isNotEmpty())
+            val second = parseMemberPage(client.page(requireNotNull(first.next)), "Community")
+            assertTrue(
+                "More members",
+                second.links.any { row -> first.links.none { it.url == row.url } },
+            )
+            for ((screen, url) in
+                listOf(
+                    "Top artists" to directoryUrl(true, "A", "model_viewed", 1),
+                    "Categories" to directoryUrl(false, "", "title", 1),
+                    "Top characters" to site("top-characters/?by=videos"),
+                )) {
+                val page = parseMemberPage(client.page(url), screen)
+                assertTrue(screen, page.links.isNotEmpty())
+                assertNotNull(screen, page.next)
+            }
+            val page = Rule34Video.list(typedUrl(site("latest-updates/"), "4747"))
+            assertTrue(page.videos.isNotEmpty())
+            assertTrue(page.videos.any { it.published > 0 })
+            assertTrue(page.next?.contains("flag1=4747") == true)
+            assertFalse(client.active)
+        }
+    }
+
     private fun assumeLive() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")
         SiteNetwork.init(InstrumentationRegistry.getInstrumentation().targetContext)

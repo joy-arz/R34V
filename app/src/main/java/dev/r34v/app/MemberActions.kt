@@ -50,7 +50,7 @@ internal fun NewPlaylist(data: MemberLoad) {
     }
 }
 
-private fun Element.visibleControl(selector: String) =
+internal fun Element.visibleControl(selector: String) =
     select(selector).any {
         it.closest(".hidden,[hidden],[style*=display:none],[style*=display: none]") == null
     }
@@ -62,7 +62,9 @@ internal fun AccountSaves(data: MemberLoad, doc: Document) {
     var lists by remember(doc) { mutableStateOf<List<Destination>?>(null) }
     var error by remember(doc) { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
+    val membership = remember(doc) { doc.webSaves() }
     LaunchedEffect(doc, retry) {
+        data.v.saves[url] = membership
         error = ""
         try {
             lists = client.playlists()
@@ -76,18 +78,18 @@ internal fun AccountSaves(data: MemberLoad, doc: Document) {
     }
     fun change(type: String, saved: Boolean, id: String? = null) {
         data.send(if (saved) "Removed" else "Saved to your account") {
-            mutate(
-                url,
-                if (saved) "delete_from_favourites" else "add_to_favourites",
-                favoriteFields(url, type, id),
-            )
+            data.v.saves[url] = updateSave(url, type, saved, id)
         }
     }
     Column {
         Label(doc.caption(".vp-title,h1"), 18, bold = true, lines = 3)
         Section("Rule34Video")
         for ((type, title) in listOf("0" to "Favorites", "1" to "Watch later")) {
-            val saved = doc.visibleControl("#delete_fav_$type")
+            val saved = membership.state(type)
+            if (saved == null) {
+                Label("$title unavailable", 14, Muted)
+                continue
+            }
             Entry(
                 if (saved) "Remove from $title" else "Add to $title",
                 if (saved) icons.Check
@@ -104,7 +106,7 @@ internal fun AccountSaves(data: MemberLoad, doc: Document) {
         } else if (lists == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         lists?.forEach { list ->
             val id = list.url.trimEnd('/').substringAfterLast('/')
-            val saved = doc.visibleControl("#delete_playlist_$id")
+            val saved = id in membership.playlists
             Entry(
                 list.title,
                 if (saved) icons.Check else icons.Add,
@@ -134,7 +136,7 @@ internal fun subscriptionAction(doc: Document): SubscriptionAction? {
         val controls =
             doc.select("[data-$action-to=$type][data-id]").filter {
                 it.closest(
-                    ".hidden,[hidden],[style*=display:none],[style*=display: none],aside,.item,.ma-v,.sidebar-aside"
+                    ".hidden,[hidden],[style*=display:none],[style*=display: none],aside,.item.thumb,.ma-v,.sidebar-aside"
                 ) == null
             }
         val ids =
@@ -163,7 +165,7 @@ internal fun WebsiteSubscription(data: MemberLoad, doc: Document) {
     val add = op.action == "subscribe"
     Pill(if (add) "Subscribe on website" else "Unsubscribe on website", add) {
         data.send(if (add) "Subscribed" else "Unsubscribed") {
-            mutate(doc.location(), op.action, mapOf(op.field to op.id))
+            changeSubscription(doc.location(), op)
             data.v.following.reset()
         }
     }
@@ -340,7 +342,18 @@ internal fun CommentHeader(data: MemberLoad, doc: Document) {
                     }
             }
         } else Label("Posting is unavailable for this video.", 15, Muted)
-        Section("Discussion", "Refresh") { data.refresh() }
+        Strip {
+            Choice(
+                data.commentOrder,
+                data.commentOrder,
+                listOf("Threaded", "Newest", "Oldest").associateWith { it },
+            ) {
+                data.commentOrder = it
+            }
+            Tool(icons.Refresh, "Refresh comments") { data.refresh() }
+            if (v.ids("Hidden comments").isNotEmpty())
+                Pill("Restore hidden") { v.save("Hidden comments", emptyList()) }
+        }
     }
 }
 
@@ -369,9 +382,10 @@ internal fun CommentItem(data: MemberLoad, c: Comment, doc: Document) {
                 lines = 2,
             )
             Label(c.date, 13, Muted)
+            CommentOptions(data, c, doc)
         }
         Label(c.text, 15, mod = Modifier.padding(vertical = 6.dp))
-        if (data.v.signedIn) {
+        if (data.v.signedIn && !data.v.privateSession) {
             val el = doc.selectFirst("[data-comment-id=" + c.id + "]")
             val original = data.pages.firstOrNull()?.document
             val form = original?.actionForm("add_comment")
@@ -408,7 +422,15 @@ internal fun CommentItem(data: MemberLoad, c: Comment, doc: Document) {
                     }
                 }
             }
-            val editForm = doc.actionForm("edit_comment")
+            val editForm =
+                doc.selectFirst(
+                    ".list-comments [data-comment-id=" +
+                        c.id +
+                        "] form:has([name=action][value=edit_comment])"
+                )
+                    ?: doc.actionForm("edit_comment")?.takeIf {
+                        it.field("comment_id").let { key -> key.isBlank() || key == c.id }
+                    }
             val input = editForm?.selectFirst("textarea[name=comment],textarea[name=entry]")
             if (el?.selectFirst(".comment-edit") != null && editForm != null && input != null) {
                 var editing by remember { mutableStateOf(false) }
@@ -504,7 +526,7 @@ internal fun RemoveSave(data: MemberLoad, clip: Clip) {
                     }
                 val id = data.page.key.trimEnd('/').substringAfterLast('/')
                 data.send("Removed from list") {
-                    mutate(clip.uri, "delete_from_favourites", favoriteFields(clip.uri, type, id))
+                    data.v.saves[clip.uri] = updateSave(clip.uri, type, true, id)
                 }
             }
             Pill("Cancel") { confirming = false }

@@ -87,7 +87,7 @@ fun rememberPlayer(): ExoPlayer {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED && clip != null) {
                         v.record(clip, player.duration, player.duration)
-                        if (v.enabled("Autoplay queue")) {
+                        if (v.queueRun || v.enabled("Autoplay queue")) {
                             val queue = v.clips("Queue")
                             val index = queue.indexOfFirst { it.id == clip.id }
                             if (index >= 0) queue.getOrNull(index + 1)?.let { v.play(it) }
@@ -236,20 +236,52 @@ fun Watch(c: Clip, player: ExoPlayer) {
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 item {
                     Label(c.title, 22, bold = true, mod = Modifier.padding(top = 16.dp))
-                    Label(
-                        when {
-                            LocalTransfers.current[c.id]?.phase == Phase.Ready ->
-                                "Offline copy available"
-                            c.site -> "Rule34Video · " + v.stream?.label.orEmpty()
-                            c.sample -> "Illustrated sample reel · 16 seconds"
-                            c.remote -> "Direct link · Original quality"
-                            else -> "On this device"
-                        },
-                        14,
-                        Muted,
-                    )
-                    if (watchPage(c.uri)) CreditRows(c)
-                    else
+                    val playing = v.stream
+                    val options = v.playingInfo?.streams.orEmpty()
+                    if (playing != null && options.size > 1) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Choice(playing.label, playing, options.associateWith { it.label }) {
+                                option ->
+                                v.begin(c, player.currentPosition, v.playingInfo, option)
+                            }
+                            val stats =
+                                v.playingInfo
+                                    ?.details
+                                    ?.facts
+                                    .orEmpty()
+                                    .joinToString(" · ")
+                                    .ifEmpty { c.metadata }
+                            Label(
+                                stats,
+                                14,
+                                Muted,
+                                mod = Modifier.padding(start = 12.dp),
+                                lines = 2,
+                            )
+                        }
+                    } else
+                        Label(
+                            when {
+                                LocalTransfers.current[c.id]?.phase == Phase.Ready ->
+                                    "Offline copy available"
+                                c.site -> v.stream?.label.orEmpty()
+                                c.sample -> "Illustrated sample reel · 16 seconds"
+                                c.remote -> "Direct link · Original quality"
+                                else -> "On this device"
+                            },
+                            14,
+                            Muted,
+                        )
+                    if (watchPage(c.uri)) {
+                        val facts =
+                            v.playingInfo?.details?.facts.orEmpty().joinToString(" · ").ifEmpty {
+                                c.metadata
+                            }
+                        if ((playing == null || options.size <= 1) && facts.isNotBlank())
+                            Label(facts, 14, Muted, lines = 2)
+                        WatchActions(c, { player.currentPosition }, saved)
+                        CreditRows(c)
+                    } else
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -272,50 +304,28 @@ fun Watch(c: Clip, player: ExoPlayer) {
                                 v.toggle("Following", c.author)
                             }
                         }
-                    if (c.site && v.playingInfo != null && v.playingInfo!!.streams.size > 1)
+                    if (!watchPage(c.uri))
                         Strip {
-                            v.playingInfo!!.streams.forEach { choice ->
-                                Pill(choice.label, choice == v.stream) {
-                                    v.begin(c, player.currentPosition, v.playingInfo, choice)
-                                }
+                            Pill(
+                                if (saved) "Saved on device" else "Save on device",
+                                saved,
+                                icons.BookmarkBorder,
+                            ) {
+                                v.dialog = Page("Save", c.id)
+                            }
+                            Pill("Download", image = icons.Download) {
+                                v.dialog = Page("Download", c.id)
+                            }
+                            Pill(
+                                if (c.id in v.ids("Bookmarks")) "Marked" else "Mark",
+                                image = icons.Flag,
+                            ) {
+                                v.mark(c, player.currentPosition)
+                            }
+                            Tool(icons.MoreHoriz, "More actions") {
+                                v.dialog = Page("Actions", c.id)
                             }
                         }
-                    if (watchPage(c.uri))
-                        Strip {
-                            for (name in listOf("Comments", "Account saves", "Related videos")) {
-                                Pill(
-                                    name,
-                                    image =
-                                        when (name) {
-                                            "Comments" -> icons.ChatBubbleOutline
-                                            "Account saves" -> icons.FavoriteBorder
-                                            else -> icons.PlayCircleOutline
-                                        },
-                                ) {
-                                    v.showPlayer = false
-                                    v.go(name, c.uri)
-                                }
-                            }
-                        }
-                    Strip {
-                        Pill(
-                            if (saved) "Saved on device" else "Save on device",
-                            saved,
-                            icons.BookmarkBorder,
-                        ) {
-                            v.dialog = Page("Save", c.id)
-                        }
-                        Pill("Download", image = icons.Download) {
-                            v.dialog = Page("Download", c.id)
-                        }
-                        Pill(
-                            if (c.id in v.ids("Bookmarks")) "Marked" else "Mark",
-                            image = icons.Flag,
-                        ) {
-                            v.mark(c, player.currentPosition)
-                        }
-                        Tool(icons.MoreHoriz, "More actions") { v.dialog = Page("Actions", c.id) }
-                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         listOf("Related", "Queue", "Details").forEach { s ->
                             TextButton(onClick = { section = s }) {
@@ -327,7 +337,9 @@ fun Watch(c: Clip, player: ExoPlayer) {
                 }
                 if (section == "Details")
                     item {
-                        Label("Tags", 18, bold = true)
+                        v.playingInfo?.details?.let { DetailText(it) }
+                        if (c.tags.isNotEmpty() || c.credits?.tags?.isNotEmpty() == true)
+                            Label("Tags", 18, bold = true)
                         Strip {
                             (c.credits?.tags.orEmpty().map { it.name } + c.tags)
                                 .distinct()
@@ -340,6 +352,7 @@ fun Watch(c: Clip, player: ExoPlayer) {
                                             if (url != null) v.go("Tag details", url)
                                             else {
                                                 v.chooseSource(true)
+                                                v.entity = ""
                                                 v.onlineQuery = t
                                                 v.onlineFilter = SearchFilters()
                                                 v.searchFeed.reset(liveSearch(t))
@@ -395,6 +408,17 @@ fun Watch(c: Clip, player: ExoPlayer) {
                         if (section != "Queue" && c.site) LiveCard(it, true)
                         else CardVideo(it, true)
                     }
+                    if (
+                        section == "Related" &&
+                            v.playingInfo?.details?.moreRelated == true &&
+                            items.isNotEmpty()
+                    )
+                        item {
+                            Entry("More related videos", icons.PlayArrow) {
+                                v.showPlayer = false
+                                v.go("Related videos", c.uri)
+                            }
+                        }
                 }
             }
     }

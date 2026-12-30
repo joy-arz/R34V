@@ -434,7 +434,17 @@ fun CardVideo(c: Clip, compact: Boolean = false, live: Boolean = false) {
                             if (info.artists.isEmpty()) "Artist not listed"
                             else info.artistLabel + " · " + info.artistNames,
                             14,
-                            Paper,
+                            if (info.artists.size == 1) Tint else Paper,
+                            mod =
+                                Modifier.clickable(enabled = info.artists.isNotEmpty()) {
+                                        if (info.artists.size == 1)
+                                            v.go("Artist", info.artists.first().url)
+                                        else {
+                                            v.selected = c
+                                            v.dialog = Page("Actions", c.id)
+                                        }
+                                    }
+                                    .padding(vertical = 5.dp),
                             lines = 2,
                         )
                         Label(
@@ -442,6 +452,11 @@ fun CardVideo(c: Clip, compact: Boolean = false, live: Boolean = false) {
                                 ?: "Uploader not listed",
                             13,
                             Muted,
+                            mod =
+                                Modifier.clickable(enabled = info.uploader != null) {
+                                        info.uploader?.let { v.go("Member", it.url) }
+                                    }
+                                    .padding(vertical = 5.dp),
                             lines = 1,
                         )
                     }
@@ -557,10 +572,14 @@ fun TopBar() {
             }
             if (v.page.screen != "Library")
                 Tool(icons.Search, "Search") {
+                    if (v.page.screen == "Following") v.chooseSource(true)
                     if (v.page.screen == "Explore") v.chooseSource(v.exploreOnline)
+                    v.entity = ""
                     v.go("Search")
                 }
-            Tool(icons.AddCircleOutline, "Add video") { v.dialog = Page("Add") }
+            if (v.page.screen == "Library")
+                Tool(icons.AddCircleOutline, "Add video") { v.dialog = Page("Add") }
+            else Tool(icons.Download, "Downloads") { v.go("Downloads") }
         }
         if (v.page.screen == "Library" || v.page.screen == "Downloads")
             Tool(icons.Settings, "Settings") {

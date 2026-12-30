@@ -321,6 +321,18 @@ fun Dialogs(page: Page) {
                         Primary("Cancel", false, close)
                     }
                     "Playback" -> {
+                        val current = v.current
+                        val info = v.playingInfo
+                        if (current != null && info != null && info.streams.size > 1) {
+                            Label("Quality", 16, bold = true)
+                            Strip {
+                                info.streams.forEach { choice ->
+                                    Pill(choice.label, choice == v.stream) {
+                                        v.begin(current, v.qualityPosition, info, choice)
+                                    }
+                                }
+                            }
+                        }
                         Label("Playback speed", 16, bold = true)
                         Strip {
                             listOf(.5f, 1f, 1.25f, 1.5f, 2f).forEach { s ->
@@ -385,6 +397,7 @@ fun Dialogs(page: Page) {
                                                 choice.height,
                                                 choice.url,
                                                 v.signedIn && !v.privateSession,
+                                                owner = v.member.owner,
                                             )
                                             v.showPlayer = false
                                             v.go("Downloads")
@@ -443,6 +456,18 @@ fun Dialogs(page: Page) {
                                 }
                                 else -> {
                                     if (watchPage(c.uri)) {
+                                        Entry(
+                                            "Hide this video",
+                                            icons.VisibilityOff,
+                                            "On this device",
+                                        ) {
+                                            v.hideVideo(c)
+                                        }
+                                        if (!v.privateSession)
+                                            Entry("Report video", icons.Flag) {
+                                                v.showPlayer = false
+                                                v.go("Report video", c.uri)
+                                            }
                                         Entry("Comments", icons.ChatBubbleOutline) {
                                             v.showPlayer = false
                                             v.go("Comments", c.uri)

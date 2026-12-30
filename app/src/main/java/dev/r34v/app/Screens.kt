@@ -325,7 +325,8 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                 }
                 Section("On this device")
                 ResumeStrip()
-                Entry("Add a video or link", icons.AddCircleOutline) { v.dialog = Page("Add") }
+                if (v.catalog.isEmpty())
+                    Entry("Add a video or link", icons.AddCircleOutline) { v.dialog = Page("Add") }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Panel)
                 Entry(
                     "Favourites",
@@ -452,8 +453,24 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                     else v.set("Require unlock", on)
                 }
                 Preference("Hide on background", "Stop playback and cover the screen when leaving")
+                if (v.ids("Read following").isNotEmpty())
+                    Entry("Reset Following read marks", icons.Refresh) {
+                        v.save("Read following", emptyList())
+                    }
                 Entry("Clear history", icons.DeleteSweep) { v.dialog = Page("Clear history") }
                 Primary("Quick hide") { v.hide() }
+                if (v.ids("Hidden comments").isNotEmpty())
+                    Entry("Restore hidden comments", icons.Visibility) {
+                        v.save("Hidden comments", emptyList())
+                    }
+                if (v.ids("Hidden videos").isNotEmpty())
+                    Entry(
+                        "Restore hidden videos",
+                        icons.Visibility,
+                        "Unhide all · " + v.ids("Hidden videos").size,
+                    ) {
+                        v.save("Hidden videos", emptyList())
+                    }
                 Section("Muted topics")
                 v.topics("Blocked").forEach { t ->
                     Entry(t.name, icons.Visibility, t.kind.label + " · Tap to unmute") {
@@ -535,9 +552,15 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
                         Pill("Play all", true, icons.PlayArrow) {
                             val playable = entries.filter { !it.site || watchPage(it.uri) }
                             if (playable.isNotEmpty()) {
-                                v.save("Queue", playable.map { it.id })
-                                v.play(playable.first())
+                                v.enqueueVideos(playable, true)
                             }
+                        }
+                        Pill("Shuffle", image = icons.Shuffle) {
+                            v.enqueueVideos(
+                                entries.filter { !it.site || watchPage(it.uri) },
+                                true,
+                                true,
+                            )
                         }
                         if (screen == "Queue") Pill("Clear queue") { v.save("Queue", emptyList()) }
                     }
@@ -551,6 +574,17 @@ fun LazyListScope.content(page: Page, v: Library, db: Downloads, batch: List<Cli
             if (!historyPaused)
                 itemsIndexed(entries, key = { _, c -> c.id }) { i, c ->
                     CardVideo(c, true)
+                    if (
+                        v.signedIn &&
+                            !v.privateSession &&
+                            watchPage(c.uri) &&
+                            screen in
+                                setOf("Playlist", "Favourites", "Watch later", "Website links")
+                    ) {
+                        TextButton(onClick = { v.go("Account saves", c.uri) }) {
+                            Text("Copy to account…")
+                        }
+                    }
                     if (screen == "Bookmarks")
                         Pill("Jump to " + clock(v.marks[c.id] ?: 0), true) {
                             v.play(c, v.marks[c.id])
@@ -634,6 +668,8 @@ fun DownloadList(db: Downloads) {
                 when {
                     ready -> Tool(icons.PlayArrow, "Play offline", Tint) { v.play(c) }
                     active -> Tool(icons.Pause, "Pause download", Tint) { db.pause(x.key) }
+                    x.memberOnly && !v.signedIn ->
+                        Tool(icons.Person, "Sign in to resume", Tint) { v.go("Sign in") }
                     else -> Tool(icons.Refresh, "Resume or retry", Tint) { db.start(c, x.quality) }
                 }
                 Tool(if (ready) icons.DeleteOutline else icons.Close, "Remove download", Muted) {

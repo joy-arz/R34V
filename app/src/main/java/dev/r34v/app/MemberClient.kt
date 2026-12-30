@@ -103,6 +103,11 @@ internal val accessForms =
         "Resend confirmation" to ("resend-confirmation/" to "resend_confirmation"),
     )
 
+internal fun accountKey(identity: String) =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(identity.encodeToByteArray())
+        .joinToString("") { "%02x".format(it) }
+
 internal class SignedOut : IOException()
 
 internal fun unsupported(): Nothing =
@@ -151,6 +156,10 @@ internal class MemberClient(
     builder: OkHttpClient.Builder = SiteNetwork.builder(),
     store: SessionStore? = null,
 ) {
+    private val encrypted = store as? EncryptedSession
+    internal val owner
+        get() = encrypted?.owner.orEmpty()
+
     private val jar = MemberCookies(store)
 
     fun restore(): Boolean {
@@ -217,6 +226,9 @@ internal class MemberClient(
                                                 403,
                                                 451 ->
                                                     "The site denied access or requires additional verification."
+                                                404,
+                                                410 ->
+                                                    "This item was removed or is no longer available."
                                                 429 -> "Too many requests. Try again later."
                                                 else -> "Rule34Video returned HTTP " + r.code + "."
                                             }
@@ -379,12 +391,23 @@ internal class MemberClient(
             post(target, form.hidden() + values + remember + ("action" to action))
             if (action == "login") {
                 try {
-                    if (!page(site("my/")).loggedIn())
+                    val profile = page(site("my/"))
+                    if (!profile.loggedIn())
                         throw SiteError(
                             "Couldn’t confirm this session. Check your account verification."
                         )
                     try {
-                        withContext(Dispatchers.IO) { jar.remember() }
+                        withContext(Dispatchers.IO) {
+                            val id =
+                                profile
+                                    .selectFirst(".ma-hero__id a[href*=/members/]")
+                                    ?.absUrl("href")
+                                    ?.let { topic("Member", it) }
+                                    ?.takeIf { it.kind == Kind.MEMBER }
+                                    ?.url
+                            encrypted?.owner = accountKey(id ?: values.getValue("username").trim())
+                            jar.remember()
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

@@ -173,17 +173,18 @@ internal fun CreditRows(c: Clip) {
                 Label(if (artist) "Artist" else "Uploader", 13, Muted)
                 Label(person.name, 16, Tint, true)
             }
-            Pill(if (followed) "Unfollow" else "Follow", followed) { v.switchTopic(target) }
+            Pill(if (followed) "Following" else "Follow", followed) { v.switchTopic(target) }
         }
     }
     if (credits.artists.isEmpty())
         Label("Artist not listed", 14, Muted, mod = Modifier.padding(vertical = 8.dp))
-    Label(
-        "Follows are saved on this device. Open an uploader’s profile to subscribe on the website.",
-        13,
-        Muted,
-    )
-    credits.artists.forEach { row(it, true) }
+
+    var all by remember(c.id) { mutableStateOf(false) }
+    credits.artists.take(if (all) Int.MAX_VALUE else 1).forEach { row(it, true) }
+    if (credits.artists.size > 1)
+        Pill(if (all) "Show less" else "+ " + (credits.artists.size - 1) + " artists") {
+            all = !all
+        }
     if (credits.uploader == null)
         Label("Uploader not listed", 14, Muted, mod = Modifier.padding(vertical = 8.dp))
     else row(credits.uploader, false)
@@ -225,7 +226,11 @@ internal fun LiveCard(
     if (followingId != null)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val read = followingId in v.ids("Read following")
-            val title = source?.let { it.kind.label + " · " + it.name } ?: "Website subscriptions"
+            val matched = v.following.matches[followingId].orEmpty()
+            val title =
+                if (matched.isNotEmpty())
+                    matched.joinToString("  •  ") { it.kind.label + " · " + it.name }
+                else "Website subscriptions"
             Label(
                 title,
                 14,
@@ -234,7 +239,7 @@ internal fun LiveCard(
                 Modifier.weight(1f)
                     .clickable(enabled = source != null) { source?.open(v) }
                     .padding(vertical = 12.dp),
-                lines = 1,
+                lines = 2,
             )
             if (!v.privateSession)
                 Pill(if (read) "Read" else "Mark read", read) {

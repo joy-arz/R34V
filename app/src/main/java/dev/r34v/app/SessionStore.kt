@@ -23,6 +23,7 @@ internal interface SessionStore {
 
 internal class EncryptedSession(context: Context, filename: String = "member.session") :
     SessionStore {
+    internal var owner = ""
     private val file = AtomicFile(File(context.noBackupFilesDir, filename))
     private val alias = "r34v.session.v1"
 
@@ -46,8 +47,10 @@ internal class EncryptedSession(context: Context, filename: String = "member.ses
         }
     }
 
-    @Synchronized
-    override fun read(): List<Cookie> {
+    override fun read(): List<Cookie> = synchronized(EncryptedSession::class.java) { readLocked() }
+
+    private fun readLocked(): List<Cookie> {
+        owner = ""
         if (!file.baseFile.exists()) return emptyList()
         return try {
             val bytes = file.readFully()
@@ -55,18 +58,34 @@ internal class EncryptedSession(context: Context, filename: String = "member.ses
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
             val plain = cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
-            plain
-                .lines()
-                .mapNotNull { Cookie.parse(site().toHttpUrl(), it) }
-                .filter { it.domain == SITE_HOST && it.expiresAt > System.currentTimeMillis() }
+            owner =
+                plain
+                    .lineSequence()
+                    .firstOrNull()
+                    ?.takeIf { it.startsWith("#account ") }
+                    ?.removePrefix("#account ")
+                    .orEmpty()
+            val cookies =
+                plain
+                    .lines()
+                    .filterNot { it.startsWith("#account ") }
+                    .mapNotNull { Cookie.parse(site().toHttpUrl(), it) }
+                    .filter { it.domain == SITE_HOST && it.expiresAt > System.currentTimeMillis() }
+            if (owner.isEmpty() && cookies.isNotEmpty()) {
+                owner = java.util.UUID.randomUUID().toString()
+                save(cookies)
+            }
+            cookies
         } catch (_: Exception) {
             delete()
             emptyList()
         }
     }
 
-    @Synchronized
-    override fun save(cookies: List<Cookie>) {
+    override fun save(cookies: List<Cookie>) =
+        synchronized(EncryptedSession::class.java) { saveLocked(cookies) }
+
+    private fun saveLocked(cookies: List<Cookie>) {
         if (cookies.isEmpty()) {
             delete()
             return
@@ -74,7 +93,10 @@ internal class EncryptedSession(context: Context, filename: String = "member.ses
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         require(cipher.iv.size == 12)
-        val encrypted = cipher.doFinal(cookies.joinToString("\n").encodeToByteArray())
+        val encrypted =
+            cipher.doFinal(
+                ("#account " + owner + "\n" + cookies.joinToString("\n")).encodeToByteArray()
+            )
         val output = file.startWrite()
         try {
             output.write(cipher.iv)
@@ -86,8 +108,9 @@ internal class EncryptedSession(context: Context, filename: String = "member.ses
         }
     }
 
-    @Synchronized
-    override fun delete() {
-        file.delete()
-    }
+    override fun delete() =
+        synchronized(EncryptedSession::class.java) {
+            owner = ""
+            file.delete()
+        }
 }

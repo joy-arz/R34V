@@ -171,7 +171,10 @@ internal fun VideoControls(player: Player) {
                             ),
                     )
                     Spacer(Modifier.weight(1f))
-                    Control(icons.Settings, "Playback settings") { v.dialog = Page("Playback") }
+                    Control(icons.Settings, "Playback settings") {
+                        v.qualityPosition = player.currentPosition
+                        v.dialog = Page("Playback")
+                    }
                     Control(
                         if (v.fullscreen) icons.FullscreenExit else icons.Fullscreen,
                         "Full screen",

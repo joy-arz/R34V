@@ -17,11 +17,15 @@ class SessionTest {
         val url = site().toHttpUrl()
         val cookie = Cookie.parse(url, "session=sample-only; Path=/; Secure; HttpOnly")!!
         try {
-            store().save(listOf(cookie))
+            store().apply {
+                owner = accountKey("test-user")
+                save(listOf(cookie))
+            }
             assertFalse(file.readBytes().decodeToString().contains(cookie.value))
             assertEquals(listOf(cookie), store().read())
             val client = MemberClient(store = store())
             assertTrue(client.restore())
+            assertEquals(accountKey("test-user"), client.owner)
             client.forget()
             assertFalse(MemberClient(store = store()).restore())
             store().save(listOf(cookie))

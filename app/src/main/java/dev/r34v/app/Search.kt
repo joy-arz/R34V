@@ -41,6 +41,7 @@ internal data class SearchFilters(
     val age: String = "",
     val verified: String = "",
     val tags: List<FilterTag> = emptyList(),
+    val type: String = "",
 ) {
     fun address(term: String): String {
         val url =
@@ -62,7 +63,7 @@ internal data class SearchFilters(
             "temp_skip_items",
             tags.filter { it.exclude }.joinToString(",") { it.kind + ":" + it.id },
         )
-        return url.build().toString()
+        return typedUrl(url.build().toString(), type)
     }
 }
 
@@ -115,7 +116,7 @@ internal fun Suggestions(v: Library, submit: () -> Unit) {
             item { Label("Suggestions are off during a private session.", 14, Muted) }
         if (suggestions.isNotEmpty())
             item { Section(if (query.isEmpty()) "Trending searches" else "Suggestions") }
-        items(suggestions) { term ->
+        items(suggestions.filterNot(v::suppressed)) { term ->
             Entry(
                 term,
                 if (query.isEmpty())
@@ -235,6 +236,9 @@ internal fun SearchOptions(v: Library, submit: () -> Unit) {
                         text = ""
                     }
                 }
+            }
+            Choice(contentTypes.getValue(state.type), state.type, contentTypes) {
+                state = state.copy(type = it)
             }
             options(
                 "Duration",

@@ -124,7 +124,7 @@ internal fun Account() {
         if (v.signedIn) {
             if (confirm) {
                 Label("Sign out on this device? Local lists and downloads will remain.", 15, Muted)
-                Primary("Sign out now") { v.clearSession() }
+                Primary("Sign out now") { v.clearSession(expired = false) }
                 Pill("Cancel") { confirm = false }
             } else Entry("Sign out", icons.Lock) { confirm = true }
         }

@@ -24,6 +24,7 @@ data class Clip(
     val thumbnail: String = "",
     val metadata: String = "",
     val credits: VideoCredits? = null,
+    val published: Long = 0,
 ) {
     val site
         get() = linkType(uri) == LinkType.Site
@@ -80,22 +81,43 @@ class Library(app: Application) : AndroidViewModel(app) {
     internal var restoring by mutableStateOf(true)
     internal var signedIn by mutableStateOf(false)
 
-    internal fun clearSession() {
+    internal fun clearSession(expired: Boolean = true) {
+        val previousPage = page
         val previous = member
         signedIn = false
         batchClips = emptyList()
+        Downloads.get(getApplication()).pauseMembers()
         previous.forget()
         homeFeed.reset(site())
         searchFeed.reset(site())
         resetDiscovery()
         onlineQuery = ""
+        entity = ""
         onlineFilter = SearchFilters()
         images.memoryCache?.clear()
         member = MemberClient(store = sessionStore)
         if (current?.site == true) stopPlayback()
         selected = null
         tab("Home")
-        go("Account")
+        if (expired) {
+            if (
+                previousPage.screen in privateRoutes &&
+                    previousPage.screen !in
+                        setOf(
+                            "Conversation",
+                            "Account saves",
+                            "Edit upload",
+                            "Report video",
+                            "Upload video",
+                            "Edit profile",
+                        ) &&
+                    previousPage.key.isEmpty()
+            )
+                go(previousPage.screen)
+            else if (previousPage.screen == "Following") tab("Following")
+            go("Sign in")
+            getApplication<Application>().note("Session expired. Sign in again.")
+        } else go("Account")
         viewModelScope.launch {
             try {
                 previous.logout()
@@ -109,6 +131,8 @@ class Library(app: Application) : AndroidViewModel(app) {
     }
 
     internal val following = FollowingFeed()
+    internal val saves = mutableStateMapOf<String, WebSaves>()
+    var queueRun by mutableStateOf(false)
     internal var guest by mutableStateOf(MemberClient())
         private set
 
@@ -135,6 +159,7 @@ class Library(app: Application) : AndroidViewModel(app) {
         exploreFeed.reset(site("latest-updates/"), "video_viewed_week")
         creditCache.clear()
         following.reset()
+        saves.clear()
     }
 
     internal fun withCredits(c: Clip): Clip {
@@ -178,6 +203,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     var requestedPosition: Long? = null
 
     fun chooseSource(native: Boolean) {
+        if (!native) entity = ""
         online = native
         if (!privateSession) prefs.edit().putBoolean("sourceOnline", native).apply()
     }
@@ -192,6 +218,19 @@ class Library(app: Application) : AndroidViewModel(app) {
                 ?: exploreFeed.rows.firstOrNull { it.id == key }
                 ?: following.rows.firstOrNull { it.id == key })
             ?.let(::withCredits)
+
+    fun keepAll(clips: List<Clip>) {
+        val existing = userClips.map { it.id }.toSet()
+        val new =
+            clips
+                .filter { it.site && it.id !in existing }
+                .distinctBy { it.id }
+                .map { withCredits(it).copy(thumbnail = storedPoster(it.thumbnail)) }
+        if (new.isNotEmpty()) {
+            userClips.addAll(0, new)
+            persist()
+        }
+    }
 
     fun keep(rawClip: Clip) {
         val clip = withCredits(rawClip)
@@ -267,6 +306,7 @@ class Library(app: Application) : AndroidViewModel(app) {
         searchFeed.reset(site())
         resetDiscovery()
         onlineQuery = ""
+        entity = ""
         onlineFilter = SearchFilters()
     }
 
@@ -275,12 +315,15 @@ class Library(app: Application) : AndroidViewModel(app) {
     var query by mutableStateOf("")
     var includes by mutableStateOf(setOf<String>())
     var excludes by mutableStateOf(setOf<String>())
+    var entity by mutableStateOf("")
+    var searchRequest by mutableIntStateOf(0)
     var sort by mutableStateOf("For you")
     var randomOrder by mutableStateOf(emptyList<String>())
     var current by mutableStateOf<Clip?>(null)
         private set
 
     fun stopPlayback() {
+        queueRun = false
         current = null
         showPlayer = false
         stream = null
@@ -291,6 +334,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     var showPlayer by mutableStateOf(false)
     var fullscreen by mutableStateOf(false)
     var playbackRequest by mutableIntStateOf(0)
+    var qualityPosition by mutableLongStateOf(0)
     var seekTo by mutableLongStateOf(0)
     var speed by mutableFloatStateOf(prefs.getFloat("speed", 1f))
     var quality by mutableIntStateOf(prefs.getInt("quality", 720))
@@ -489,6 +533,7 @@ class Library(app: Application) : AndroidViewModel(app) {
     }
 
     fun play(c: Clip, at: Long? = null) {
+        if (c.id !in ids("Queue")) queueRun = false
         if (c.site) {
             val db = Downloads.get(getApplication())
             if (db.transfers.value[c.id]?.phase != Phase.Ready || db.local(c.id) == null) {
@@ -544,7 +589,6 @@ class Library(app: Application) : AndroidViewModel(app) {
         e.apply()
         positions.clear()
         save("History", emptyList())
-        save("Read following", emptyList())
     }
 
     fun hide() {
@@ -559,6 +603,7 @@ class Library(app: Application) : AndroidViewModel(app) {
         if (privateSession) {
             guest = MemberClient()
             batchClips = emptyList()
+            entity = ""
             onlineFilter = SearchFilters()
             onlineQuery = ""
             homeFeed.reset(site())

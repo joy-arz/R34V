@@ -16,6 +16,8 @@ import org.jsoup.nodes.Document
 internal class MemberLoad(val v: Library, val page: Page, val scope: CoroutineScope) {
     val client = v.browser
     val pages = mutableStateListOf<MemberPage>()
+    var filter by mutableStateOf("")
+    var commentOrder by mutableStateOf("Threaded")
     var loading by mutableStateOf(false)
     var sending by mutableStateOf(false)
     var error by mutableStateOf("")
@@ -206,11 +208,6 @@ internal fun MemberScreen(page: Page) {
         ) {
             if (screen == "Subscriptions")
                 item {
-                    Label(
-                        "Open a profile or playlist to manage subscriptions where available.",
-                        14,
-                        Muted,
-                    )
                     Pill("Refresh subscriptions") {
                         v.following.reset()
                         data.refresh()
@@ -238,6 +235,7 @@ internal fun MemberScreen(page: Page) {
             if (first != null) {
                 val doc = first.document
                 item {
+                    DirectoryFilter(data, doc)
                     when (screen) {
                         "Member",
                         "My profile" -> Profile(data, doc)
@@ -262,10 +260,18 @@ internal fun MemberScreen(page: Page) {
                             )
                         "Top contributors" ->
                             Label("Members featured for their tagging contributions", 15, Muted)
+                        "Member videos" ->
+                            Entry(
+                                doc.caption(".ma-hero__id h1").ifBlank { "Uploader profile" },
+                                icons.Person,
+                                "View profile and subscriptions",
+                            ) {
+                                v.go("Member", url.removeSuffix("videos/"))
+                            }
                         "Member playlists",
-                        "Member videos",
                         "Member favorites" -> Label(doc.caption(".ma-hero__id h1"), 17, bold = true)
                         "Artist",
+                        "Category",
                         "Character" -> IndexProfile(data, doc)
                         "Online playlist" -> OnlineListOptions(data, doc)
                     }
@@ -282,10 +288,43 @@ internal fun MemberScreen(page: Page) {
                             UploadOptions(data, part.document, it.attr("data-id"))
                         }
                     }
+                if (
+                    screen in
+                        setOf(
+                            "Online playlist",
+                            "Favorites",
+                            "Watch later online",
+                            "Website history",
+                            "Member videos",
+                            "Member favorites",
+                            "Category",
+                            "Character",
+                        )
+                )
+                    item { OnlineCollection(data) }
                 if (screen in videoLists || screen == "Related videos")
                     item { BatchEntry(data.pages.flatMap { it.clips }) }
+                if (screen == "Comments") {
+                    val docs =
+                        data.pages
+                            .flatMap { part -> part.comments.map { it.id to part.document } }
+                            .toMap()
+                    val ordered =
+                        orderedComments(
+                            data.pages
+                                .flatMap { it.comments }
+                                .filterNot { it.id in v.ids("Hidden comments") },
+                            data.commentOrder,
+                        )
+                    items(ordered, key = { "comment-" + it.id }) { comment ->
+                        CommentItem(data, comment, docs.getValue(comment.id))
+                    }
+                }
                 for (part in data.pages) {
-                    items(part.links, key = { "url-" + it.url }) { row ->
+                    items(
+                        part.links.filterNot { screen !in privateRoutes && v.suppressed(it.title) },
+                        key = { "url-" + it.url },
+                    ) { row ->
                         if (row.screen == "Anonymous") {
                             Label(row.title, 16, bold = true, mod = Modifier.padding(top = 10.dp))
                             Label(row.detail, 14, Muted, mod = Modifier.padding(bottom = 10.dp))
@@ -302,6 +341,7 @@ internal fun MemberScreen(page: Page) {
                             ) {
                                 if (row.screen == "Browse")
                                     when (screen) {
+                                        "Categories" -> v.go("Category", row.url)
                                         "Top artists" -> v.go("Artist", row.url)
                                         "Top characters" -> v.go("Character", row.url)
                                         "Tag dictionary" -> v.go("Tag details", row.url)
@@ -309,14 +349,20 @@ internal fun MemberScreen(page: Page) {
                                     }
                                 else v.go(row.screen, row.url)
                             }
-                    }
-                    items(part.comments, key = { "comment-" + it.id }) { comment ->
-                        CommentItem(data, comment, part.document)
+                        if (
+                            screen == "Subscriptions" &&
+                                row.screen in
+                                    setOf("Member", "Artist", "Online playlist", "Category")
+                        )
+                            UnsubscribeRow(data, row)
                     }
                     items(part.paragraphs) {
                         Label(it, 16, mod = Modifier.padding(vertical = 8.dp))
                     }
-                    items(part.clips.map(v::card), key = { "clip-" + it.id }) { clip ->
+                    items(
+                        part.clips.filter { it.title.contains(data.filter, true) }.map(v::card),
+                        key = { "clip-" + it.id },
+                    ) { clip ->
                         LiveCard(clip, true) {
                             if (screen == "My uploads")
                                 UploadOptions(data, part.document, clip.id.removePrefix("r34v-"))
@@ -326,7 +372,13 @@ internal fun MemberScreen(page: Page) {
                                         setOf("Online playlist", "Favorites", "Watch later online")
                             )
                                 Column {
-                                    RemoveSave(data, clip)
+                                    Strip {
+                                        Pill("Save on device", image = icons.BookmarkBorder) {
+                                            v.selected = clip
+                                            v.dialog = Page("Save", clip.id)
+                                        }
+                                        RemoveSave(data, clip)
+                                    }
                                     if (screen == "Online playlist") MoveClip(data, clip)
                                 }
                         }
